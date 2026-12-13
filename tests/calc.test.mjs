@@ -6,6 +6,15 @@ import { computePay, itemFromShift, itemFromEntry, workedMin, span } from '../do
 const e = { clock_in: new Date(2026, 11, 15, 15, 47).toISOString(), clock_out: new Date(2026, 11, 15, 22, 18).toISOString(), break_min: 0, date: '2026-12-15' };
 assert.equal(workedMin(itemFromEntry(e)), 391);
 assert.equal(itemFromEntry({ ...e, clock_out: null }), null);
+// På planlagt vakt 16:00–22:00 lønnes bare planlagt tid, ikke 15:47 eller 22:18
+const planned = { ...e, planned_start: '16:00:00', planned_end: '22:00:00' };
+assert.equal(workedMin(itemFromEntry(planned)), 360);
+// Kommer for sent / går tidlig: kortere lønnet tid
+assert.equal(workedMin(itemFromEntry({ ...planned, clock_in: new Date(2026, 11, 15, 16, 20).toISOString(), clock_out: new Date(2026, 11, 15, 21, 30).toISOString() })), 310);
+// Vakt over midnatt 18:00–01:00, ut 01:30 -> 7 t
+assert.equal(workedMin(itemFromEntry({ date: '2026-12-15', clock_in: new Date(2026, 11, 15, 17, 50).toISOString(), clock_out: new Date(2026, 11, 16, 1, 30).toISOString(), break_min: 0, planned_start: '18:00:00', planned_end: '01:00:00' })), 420);
+// Helt utenfor planen -> 0, aldri negativt
+assert.equal(workedMin(itemFromEntry({ ...planned, clock_in: new Date(2026, 11, 15, 10).toISOString(), clock_out: new Date(2026, 11, 15, 12).toISOString() })), 0);
 
 // 72,5 t à 170 kr = 12 325 kr uten tillegg
 const items = Array.from({ length: 29 }, (_, i) => itemFromShift({ date: `2026-12-${String(i + 1).padStart(2, '0')}`, start_time: '10:00', end_time: '12:30', break_min: 0 }));

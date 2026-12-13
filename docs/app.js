@@ -1,5 +1,5 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.1/+esm';
-import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift, itemFromEntry, workedMin, computePay } from './calc.js';
+import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift, itemFromEntry, workedMin, computePay } from './calc.js?v=5';
 
 // Offentlig nøkkel: all tilgang styres av databasereglene (RLS), ikke av appen
 const sb = createClient('https://mvmoyjxjpuvureatjsrd.supabase.co', 'sb_publishable_Kw_i_51gQMALKVI_YU85gw_1hBEWu2j');
@@ -225,7 +225,7 @@ async function vPlan() {
 
 function statBlock(label, es, shiftsCount, extra = '') {
   const p = pay(es);
-  return `<div class="grid3"><div class="card stat"><div class="k">Vakter</div><div class="v">${shiftsCount}</div></div><div class="card stat"><div class="k">Timer</div><div class="v">${hrs(p.minutes)}</div></div><div class="card stat"><div class="k">Brutto</div><div class="v" style="font-size:20px">${kr(p.total)}</div></div></div>${extra}<p class="note">${label} · estimert brutto basert på registrert arbeidstid</p>`;
+  return `<div class="grid3"><div class="card stat"><div class="k">Vakter</div><div class="v">${shiftsCount}</div></div><div class="card stat"><div class="k">Timer</div><div class="v">${hrs(p.minutes)}</div></div><div class="card stat"><div class="k">Brutto</div><div class="v" style="font-size:20px">${kr(p.total)}</div></div></div>${extra}<p class="note">${label} · estimert brutto. På planlagte vakter lønnes bare planlagt tid, selv om du stempler inn tidligere eller ut senere.</p>`;
 }
 function vTimer() {
   const oe = openEntry(), t = today(), now = new Date();

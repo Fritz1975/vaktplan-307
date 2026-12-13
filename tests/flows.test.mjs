@@ -70,15 +70,15 @@ step('3. Ansatt registrerte 15:47–22:18 på vakt 16:00–22:00; selvgodkjennin
 // ---- 4. Timer og lønn ----
 const rules = await ok(K.from('pay_rules').select('*'));
 const rate = (await ok(K.from('wages').select('*').single())).hourly_rate;
-assert.equal(workedMin(itemFromEntry(entry)), 391);
+// Bare planlagt tid 16:00–22:00 lønnes: 360 min à 170 = 1020; kveld 21:00–22:00 = 60 min à 25 = 25
+assert.equal(workedMin(itemFromEntry(entry)), 360);
 const p = computePay([itemFromEntry(entry)], rate, rules, K.uid);
-// 391 min à 170 = 1107,83; kveld 21:00–22:18 = 78 min à 25 = 32,50
-assert.equal(p.base, 1107.83); assert.deepEqual(p.addons, [{ name: 'Kveldstillegg', amount: 32.5 }]); assert.equal(p.total, 1140.33);
+assert.equal(p.base, 1020); assert.deepEqual(p.addons, [{ name: 'Kveldstillegg', amount: 25 }]); assert.equal(p.total, 1045);
 await ok(A.from('time_entries').update({ status: 'godkjent' }).eq('id', entry.id));
 const appr = await ok(A.from('time_entries').select('*').eq('id', entry.id).single());
 assert.equal(appr.approved_by, A.uid);
 await assert.rejects(ok(K.from('time_entries').update({ break_min: 0, clock_out: new Date(2026, 11, 10, 23).toISOString() }).eq('id', entry.id)), 'godkjent kan ikke endres av ansatt');
-step(`4. 6 t 31 min → ${p.total} kr (grunnlønn ${p.base} + kveldstillegg 32,50); godkjent og låst`);
+step(`4. 15:47–22:18 på vakt 16–22 lønnes som 6 t → ${p.total} kr (grunnlønn ${p.base} + kveldstillegg 25); godkjent og låst`);
 
 // ---- 5. Sykdom og vaktbytte oppdaterer bemanningen ----
 const s20 = kShifts.find(s => s.date === '2026-12-20' && s.employee_id === K.uid);
@@ -115,11 +115,11 @@ assert.equal(h.planned_start, '16:00:00'); assert.equal(h.clock_in, entry.clock_
 assert.ok((await ok(K.from('notifications').select('*').eq('title', 'Vakten din er endret'))).length >= 1);
 await ok(A.from('shifts').delete().eq('id', s10.id));
 h = await ok(K.from('time_entries').select('*').eq('id', entry.id).single());
-assert.equal(h.shift_id, null); assert.equal(h.status, 'godkjent'); assert.equal(workedMin(itemFromEntry(h)), 391);
+assert.equal(h.shift_id, null); assert.equal(h.status, 'godkjent'); assert.equal(workedMin(itemFromEntry(h)), 360);
 await ok(A.from('shifts').insert({ ...Object.fromEntries(Object.entries(s10).filter(([k]) => !['id', 'created_at', 'updated_at'].includes(k))) }));
 const log = await ok(A.from('audit_log').select('*').eq('row_id', s10.id));
 assert.ok(log.some(l => l.action === 'DELETE'), 'sletting er logget');
-step('7. Vakt flyttet og slettet: timeregistreringen (16:00 plan, 6 t 31 min, godkjent) er urørt og endringene logget');
+step('7. Vakt flyttet og slettet: timeregistreringen (16:00 plan, 6 t lønnet, godkjent) er urørt og endringene logget');
 
 // ---- Ekstra: konto som ikke er ansatt får ingenting ----
 const X = createClient(URL, KEY, { auth: { persistSession: false } });

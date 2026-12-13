@@ -22,9 +22,18 @@ export function itemFromShift(s) {
   const [start, end] = span(s.date, s.start_time, s.end_time);
   return { start, end, breakMin: s.break_min || 0, role: s.role, date: s.date };
 }
+// Lønnet tid: på en planlagt vakt teller bare tiden innenfor planen (møter man 15:45 til 16:00-vakt, lønnes fra 16:00).
+// Uten planlagt vakt (ekstra arbeid) teller hele registrerte tiden.
 export function itemFromEntry(e) {
   if (!e.clock_out) return null;
-  return { start: new Date(e.clock_in), end: new Date(e.clock_out), breakMin: e.break_min || 0, role: e.role, date: e.date };
+  let start = new Date(e.clock_in), end = new Date(e.clock_out);
+  if (e.planned_start && e.planned_end) {
+    const [ps, pe] = span(e.date, e.planned_start, e.planned_end);
+    if (start < ps) start = ps;
+    if (end > pe) end = pe;
+    if (end < start) end = start;
+  }
+  return { start, end, breakMin: e.break_min || 0, role: e.role, date: e.date };
 }
 export const workedMin = it => Math.max(0, Math.round((it.end - it.start) / 60000) - it.breakMin);
 
