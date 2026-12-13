@@ -332,7 +332,7 @@ async function aPlan() {
   return html;
 }
 async function aEmps() {
-  return `<div class="btns" style="margin-bottom:12px"><button class="btn" data-act="emp">+ Ny ansatt</button></div><div class="list">${S.emps.map(e => `<button class="row" data-act="emp" data-id="${e.id}"><span class="dot ${e.position}"></span><div class="grow"><b class="${e.active ? '' : 'strike'}">${esc(e.full_name)}</b><div class="small muted">Nr ${esc(e.ansattnr)} · ${ROLE[e.position]}${e.is_admin ? ' · Administrator' : ''}${e.active ? '' : ' · Deaktivert'}</div></div><b class="num">${S.wages[e.id] != null ? kr(S.wages[e.id]) + '/t' : '–'}</b></button>`).join('')}</div>`;
+  return `<div class="btns" style="margin-bottom:12px"><button class="btn" data-act="emp">+ Ny ansatt</button></div><div class="list">${S.emps.map(e => `<button class="row" data-act="emp" data-id="${e.id}"><span class="dot ${e.position}"></span><div class="grow"><b class="${e.active ? '' : 'strike'}">${esc(e.full_name)}</b><div class="small muted">${e.ansattnr ? 'Nr ' + esc(e.ansattnr) : 'Uten ansattnr'} · ${ROLE[e.position]}${e.has_login ? '' : ' · ingen innlogging'}${e.is_admin ? ' · Administrator' : ''}${e.active ? '' : ' · Deaktivert'}</div></div><b class="num">${S.wages[e.id] != null ? kr(S.wages[e.id]) + '/t' : '–'}</b></button>`).join('')}</div>`;
 }
 async function aTimer() {
   const es = await adminEntries(S.month);
@@ -485,12 +485,14 @@ function sheetEmp(id) {
   const e = id && S.emps.find(x => x.id === id);
   return sheetHead(e ? esc(e.full_name) : 'Ny ansatt') + `<form data-form="emp"><input type="hidden" name="id" value="${e?.id || ''}">
   ${field('Fullt navn', `<input name="name" required minlength="2" maxlength="100" value="${esc(e?.full_name)}">`)}
-  <div class="grid2">${field('Ansattnr', `<input name="nr" inputmode="numeric" pattern="[0-9]{1,10}" required value="${esc(e?.ansattnr)}" ${e ? 'disabled' : ''}>`)}${field('Stilling', `<select name="pos">${roleOpts(e?.position || 'servitor')}</select>`)}</div>
-  ${field('Timelønn (kr)', `<input type="number" name="rate" min="0" step="0.01" inputmode="decimal" value="${e ? S.wages[e.id] ?? '' : ''}" required>`)}
-  ${e ? '' : field('Startpassord (minst 8 tegn)', '<input name="pw" type="text" minlength="8" required autocomplete="off">')}
+  <div class="grid2">${field('Ansattnr', `<input name="nr" inputmode="numeric" pattern="[0-9]{1,10}" value="${esc(e?.ansattnr)}" ${e ? 'disabled' : ''} placeholder="Valgfritt">`)}${field('Stilling', `<select name="pos">${roleOpts(e?.position || 'servitor')}</select>`)}</div>
+  ${field('Timelønn (kr)', `<input type="number" name="rate" min="0" step="0.01" inputmode="decimal" value="${e ? S.wages[e.id] ?? '' : ''}" placeholder="Ikke satt">`)}
+  ${e ? '' : field('Startpassord (tomt = ingen innlogging ennå)', '<input name="pw" type="text" minlength="8" autocomplete="off">')}
   <label class="check" style="border:0"><input type="checkbox" name="admin" ${e?.is_admin ? 'checked' : ''} ${e?.id === S.uid ? 'disabled' : ''}>Administrator­tilgang</label>
   <div class="err" id="emperr"></div><button class="btn wide">${e ? 'Lagre' : 'Opprett ansatt'}</button></form>
-  ${e ? `<h3 style="margin:20px 0 8px">Tilgang</h3><form data-form="resetpw" class="btns"><input type="hidden" name="id" value="${e.id}"><input name="pw" type="text" minlength="8" required placeholder="Nytt passord" autocomplete="off" style="flex:1"><button class="btn sec">Sett passord</button></form>
+  ${e && !e.has_login ? `<h3 style="margin:20px 0 8px">Gi innlogging</h3><form data-form="grant"><input type="hidden" name="id" value="${e.id}"><div class="grid2">${field('Ansattnr', `<input name="nr" inputmode="numeric" pattern="[0-9]{1,10}" required value="${esc(e.ansattnr)}">`)}${field('Startpassord', '<input name="pw" type="text" minlength="8" required autocomplete="off">')}</div><div class="err" id="granterr"></div><button class="btn sec wide">Gi innlogging</button></form>
+  ${e.id !== S.uid ? `<button class="btn ${e.active ? 'danger' : 'sec'} wide" style="margin-top:10px" data-act="setActive" data-id="${e.id}" data-v="${e.active ? 0 : 1}">${e.active ? 'Deaktiver ansatt' : 'Aktiver ansatt'}</button>` : ''}` : ''}
+  ${e?.has_login ? `<h3 style="margin:20px 0 8px">Tilgang</h3><form data-form="resetpw" class="btns"><input type="hidden" name="id" value="${e.id}"><input name="pw" type="text" minlength="8" required placeholder="Nytt passord" autocomplete="off" style="flex:1"><button class="btn sec">Sett passord</button></form>
   ${e.id !== S.uid ? `<button class="btn ${e.active ? 'danger' : 'sec'} wide" style="margin-top:10px" data-act="setActive" data-id="${e.id}" data-v="${e.active ? 0 : 1}">${e.active ? 'Deaktiver ansatt' : 'Aktiver ansatt'}</button>` : ''}` : ''}`;
 }
 function sheetRule(id) {
@@ -670,8 +672,9 @@ const F = {
     await q(sb.rpc('decide_swap', { p_id: f.get('id'), p_approve: ok, p_to: f.get('emp') || null })); closeSheet(); toast(ok ? 'Vaktbyttet er godkjent' : 'Forespørselen er avslått'); await refresh();
   },
   emp: async f => {
-    const id = f.get('id'), rate = +f.get('rate');
+    const id = f.get('id'), rate = f.get('rate') === '' ? null : +f.get('rate');
     if (!id) {
+      if (f.get('pw') && !f.get('nr').trim()) return err('emperr', 'Ansattnr trengs for å gi innlogging');
       try { await fn({ action: 'create', ansattnr: f.get('nr').trim(), full_name: f.get('name').trim(), position: f.get('pos'), hourly_rate: rate, password: f.get('pw'), is_admin: !!f.get('admin') }); }
       catch (e) { return err('emperr', e.message); }
       toast('Ansatt opprettet');
@@ -679,10 +682,15 @@ const F = {
       const upd = { full_name: f.get('name').trim(), position: f.get('pos') };
       if (id !== S.uid) upd.is_admin = !!f.get('admin');
       await q(sb.from('employees').update(upd).eq('id', id));
-      await q(sb.from('wages').upsert({ employee_id: id, hourly_rate: rate, updated_at: new Date().toISOString() }));
+      if (rate != null) await q(sb.from('wages').upsert({ employee_id: id, hourly_rate: rate, updated_at: new Date().toISOString() }));
       toast('Lagret');
     }
     closeSheet(); await refresh();
+  },
+  grant: async f => {
+    try { await fn({ action: 'grant_login', id: f.get('id'), ansattnr: f.get('nr').trim(), password: f.get('pw') }); }
+    catch (e) { return err('granterr', e.message); }
+    closeSheet(); toast('Innlogging opprettet'); await refresh();
   },
   resetpw: async f => { await fn({ action: 'reset_password', id: f.get('id'), password: f.get('pw') }); toast('Nytt passord er satt'); closeSheet(); },
   rule: async f => {

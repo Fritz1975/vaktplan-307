@@ -23,18 +23,13 @@ Internapp for vaktplan, bemanning, timeliste og lønn – Peppes Pizza Lillestr�
 
 Ansatte kan ikke godkjenne egne timer, endre godkjente timer, føre timer på andres vakter eller endre egen lønn/tilgang – håndhevet med RLS og triggere i databasen.
 
-## Før appen tas i bruk på ekte
+## Ansatte og innlogging
 
-1. Logg inn som testadmin (9001), opprett deg selv som administrator med ditt ansattnr under Admin → Ansatte, logg inn som deg selv.
-2. Slett testdataene i Supabase SQL Editor:
+Ansatte kan legges inn uten innlogging (bare navn og stilling), slik at de kan stå på vaktplanen. Under Admin → Ansatte → «Gi innlogging» settes ansattnr og startpassord; vakter og historikk følger med.
 
-```sql
-delete from public.time_entries; delete from public.swap_requests; delete from public.absences;
-delete from public.shifts; delete from public.notifications; delete from public.audit_log;
-delete from auth.users where email in (select 'ansatt' || n || '@peppes307.invalid' from unnest(array['9001','1001','1002','1003','1004','1005','1006','1007','1008']) n);
-```
+Selvregistrering bør slås av i Supabase: Authentication → Sign In / Providers → «Allow new users to sign up». Kontoer lages bare av admin, og selvregistrerte kontoer ser uansett ingen data.
 
-3. I Supabase: Authentication → Sign In / Providers → slå av «Allow new users to sign up» (kontoer lages kun av admin; selvregistrerte kontoer ser uansett ingen data).
+`tests/flows.test.mjs` krever testbrukere (ansattnr 9001 og 1001–1008), som er slettet fra produksjonen. Kjør den bare mot et eget testprosjekt.
 
 ## Varsler
 

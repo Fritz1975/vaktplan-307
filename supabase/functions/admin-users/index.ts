@@ -27,35 +27,54 @@ Deno.serve(async (req) => {
   try { b = await req.json(); } catch { return json({ error: "Ugyldig forespørsel" }, 400); }
   const pw = String(b.password ?? "");
 
+  // Lager innloggingskonto med samme id som ansattraden, så vakter og historikk følger med
+  const createLogin = async (id: string, nr: string) => {
+    if (!/^[0-9]{1,10}$/.test(nr)) return "Ansattnr må være 1–10 siffer";
+    if (pw.length < 8) return "Passordet må ha minst 8 tegn";
+    const { data: taken } = await sb.from("employees").select("id").eq("ansattnr", nr).neq("id", id).maybeSingle();
+    if (taken) return "Ansattnr er allerede i bruk";
+    const { error } = await sb.auth.admin.createUser({ id, email: authEmail(nr), password: pw, email_confirm: true });
+    if (error) return error.message;
+    await sb.from("employees").update({ ansattnr: nr, has_login: true }).eq("id", id);
+    return null;
+  };
+
   if (b.action === "create") {
     const nr = String(b.ansattnr ?? "").trim();
     const name = String(b.full_name ?? "").trim();
     const position = String(b.position ?? "");
-    const rate = Number(b.hourly_rate ?? 0);
-    if (!/^[0-9]{1,10}$/.test(nr)) return json({ error: "Ansattnr må være 1–10 siffer" }, 400);
+    const rate = b.hourly_rate === "" || b.hourly_rate == null ? null : Number(b.hourly_rate);
     if (name.length < 2) return json({ error: "Skriv inn fullt navn" }, 400);
     if (!POSITIONS.includes(position)) return json({ error: "Ugyldig stilling" }, 400);
-    if (pw.length < 8) return json({ error: "Passordet må ha minst 8 tegn" }, 400);
-    if (!(rate >= 0)) return json({ error: "Ugyldig timelønn" }, 400);
+    if (rate != null && !(rate >= 0)) return json({ error: "Ugyldig timelønn" }, 400);
+    if (pw && !nr) return json({ error: "Ansattnr trengs for innlogging" }, 400);
 
-    const { data: exists } = await sb.from("employees").select("id").eq("ansattnr", nr).maybeSingle();
-    if (exists) return json({ error: "Ansattnr er allerede i bruk" }, 409);
-
-    const { data: created, error } = await sb.auth.admin.createUser({ email: authEmail(nr), password: pw, email_confirm: true });
-    if (error || !created.user) return json({ error: error?.message ?? "Kunne ikke opprette bruker" }, 400);
-    const id = created.user.id;
-    const { error: e2 } = await sb.from("employees").insert({ id, ansattnr: nr, full_name: name, position, is_admin: !!b.is_admin });
-    if (e2) { await sb.auth.admin.deleteUser(id); return json({ error: e2.message }, 400); }
-    await sb.from("wages").insert({ employee_id: id, hourly_rate: rate });
-    return json({ id });
+    const { data: emp, error: e1 } = await sb.from("employees").insert({ full_name: name, position, is_admin: !!b.is_admin }).select("id").single();
+    if (e1) return json({ error: e1.message }, 400);
+    if (rate != null) await sb.from("wages").insert({ employee_id: emp.id, hourly_rate: rate });
+    if (pw) {
+      const err = await createLogin(emp.id, nr);
+      if (err) { await sb.from("employees").delete().eq("id", emp.id); return json({ error: err }, 400); }
+    } else if (nr) {
+      const { error } = await sb.from("employees").update({ ansattnr: nr }).eq("id", emp.id);
+      if (error) { await sb.from("employees").delete().eq("id", emp.id); return json({ error: "Ansattnr er allerede i bruk" }, 409); }
+    }
+    return json({ id: emp.id });
   }
 
   const id = String(b.id ?? "");
-  const { data: target } = await sb.from("employees").select("id").eq("id", id).maybeSingle();
+  const { data: target } = await sb.from("employees").select("id, has_login").eq("id", id).maybeSingle();
   if (!target) return json({ error: "Fant ikke ansatt" }, 404);
+
+  if (b.action === "grant_login") {
+    if (target.has_login) return json({ error: "Den ansatte har allerede innlogging" }, 400);
+    const err = await createLogin(id, String(b.ansattnr ?? "").trim());
+    return err ? json({ error: err }, 400) : json({ ok: true });
+  }
 
   if (b.action === "reset_password") {
     if (pw.length < 8) return json({ error: "Passordet må ha minst 8 tegn" }, 400);
+    if (!target.has_login) return json({ error: "Den ansatte har ikke innlogging ennå" }, 400);
     const { error } = await sb.auth.admin.updateUserById(id, { password: pw });
     return error ? json({ error: error.message }, 400) : json({ ok: true });
   }
@@ -65,7 +84,7 @@ Deno.serve(async (req) => {
     const active = !!b.active;
     await sb.from("employees").update({ active }).eq("id", id);
     // Deaktiverte kontoer stenges også i innloggingen, ikke bare i databasen
-    await sb.auth.admin.updateUserById(id, { ban_duration: active ? "none" : "876000h" });
+    if (target.has_login) await sb.auth.admin.updateUserById(id, { ban_duration: active ? "none" : "876000h" });
     return json({ ok: true });
   }
 
