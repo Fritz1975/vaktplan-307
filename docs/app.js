@@ -1,0 +1,771 @@
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.1/+esm';
+import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift, itemFromEntry, workedMin, computePay } from './calc.js';
+
+// Offentlig nøkkel: all tilgang styres av databasereglene (RLS), ikke av appen
+const sb = createClient('https://mvmoyjxjpuvureatjsrd.supabase.co', 'sb_publishable_Kw_i_51gQMALKVI_YU85gw_1hBEWu2j');
+const authEmail = nr => `ansatt${nr}@peppes307.invalid`; // samme som i supabase/functions/admin-users
+
+const ROLES = ['sjafor', 'kokk', 'servitor'];
+const ROLE = { sjafor: 'Sjåfør', kokk: 'Kokk', servitor: 'Servitør' };
+const ROLE_PL = { sjafor: 'Sjåfører', kokk: 'Kokker', servitor: 'Servitører' };
+const ABS = { syk: 'Syk', kan_ikke: 'Kan ikke møte', annet: 'Annet fravær' };
+const TE = { registrert: ['Til godkjenning', 'amber'], godkjent: ['Godkjent', 'green'], korrigert: ['Korrigert', 'blue'] };
+const WD = ['Man', 'Tir', 'Ons', 'Tor', 'Fre', 'Lør', 'Søn'];
+const TABLES = { shifts: 'Vakt', time_entries: 'Timer', absences: 'Fravær', swap_requests: 'Vaktbytte', employees: 'Ansatt', wages: 'Timelønn', pay_rules: 'Lønnsregel' };
+
+const S = {
+  tab: 'hjem', planSub: 'min', timerSub: 'uke', adminSub: 'oversikt', dayMode: 'oppdatert', teFilter: 'venter',
+  month: new Date(new Date().getFullYear(), new Date().getMonth(), 1), pmonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+  day: ymd(new Date()), mc: {}, ec: {}, emps: [], entries: [], myShifts: [], rules: [], notifs: [], abs: [], swaps: [],
+};
+
+// ---------- små hjelpere ----------
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const nf0 = new Intl.NumberFormat('nb-NO', { maximumFractionDigits: 0 });
+const nf1 = new Intl.NumberFormat('nb-NO', { maximumFractionDigits: 1 });
+const kr = n => nf0.format(Math.round(n || 0)) + ' kr';
+const hrs = min => nf1.format((min || 0) / 60);
+const hmin = min => `${Math.floor(min / 60)} t ${Math.round(min % 60)} min`;
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+const fmtDay = (ds, o = { weekday: 'long', day: 'numeric', month: 'long' }) => cap(parseYmd(ds).toLocaleDateString('nb-NO', o));
+const fmtMonth = d => cap(d.toLocaleDateString('nb-NO', { month: 'long', year: 'numeric' }));
+const t5 = t => (t || '').slice(0, 5);
+const today = () => ymd(new Date());
+const mkey = d => ymd(d).slice(0, 7);
+const mrange = d => [ymd(new Date(d.getFullYear(), d.getMonth(), 1)), ymd(new Date(d.getFullYear(), d.getMonth() + 1, 0))];
+const name = id => S.emps.find(e => e.id === id)?.full_name ?? 'Ubesatt';
+const firstName = n => (n || '').split(' ')[0];
+const plan = s => `${t5(s.start_time)}–${t5(s.end_time)}`;
+const live = s => s.status === 'aktiv';
+const byStart = (a, b) => (a.start_time > b.start_time ? 1 : -1);
+const done = e => !!e.clock_out;
+const sumMin = es => es.filter(done).reduce((m, e) => m + workedMin(itemFromEntry(e)), 0);
+const pay = (es, empId = S.uid, rate = S.wage?.hourly_rate) => computePay(es.filter(done).map(itemFromEntry), rate, S.rules, empId);
+const entriesIn = (a, b, es = S.entries) => es.filter(e => e.date >= a && e.date <= b);
+const toIso = (date, time) => at(date, time).toISOString();
+const ic = p => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+const I = {
+  home: ic('<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>'),
+  cal: ic('<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>'),
+  clock: ic('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+  user: ic('<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>'),
+  admin: ic('<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/>'),
+  bell: ic('<path d="M6 16v-5a6 6 0 1 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>'),
+};
+
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2600); }
+async function q(p) { const { data, error } = await p; if (error) { toast(error.message); throw error; } return data; }
+const chip = (txt, c) => `<span class="chip ${c}">${esc(txt)}</span>`;
+const seg = (key, cur, opts) => `<div class="seg" role="group">${opts.map(([v, l]) => `<button data-act="seg" data-k="${key}" data-v="${v}" aria-pressed="${cur === v}">${l}</button>`).join('')}</div>`;
+const mnav = (key, d) => `<div class="monthnav"><button class="iconbtn" data-act="mnav" data-k="${key}" data-v="-1" aria-label="Forrige måned">‹</button><h3>${fmtMonth(d)}</h3><button class="iconbtn" data-act="mnav" data-k="${key}" data-v="1" aria-label="Neste måned">›</button></div>`;
+const empOpts = (sel, role, blank = '') => (blank ? `<option value="">${blank}</option>` : '') +
+  S.emps.filter(e => e.active || e.id === sel).sort((a, b) => (b.position === role) - (a.position === role) || a.full_name.localeCompare(b.full_name))
+    .map(e => `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${esc(e.full_name)} · ${ROLE[e.position]}</option>`).join('');
+const roleOpts = sel => ROLES.map(r => `<option value="${r}" ${r === sel ? 'selected' : ''}>${ROLE[r]}</option>`).join('');
+
+// ---------- data ----------
+async function monthShifts(d) {
+  const k = mkey(d);
+  if (!S.mc[k]) { const [a, b] = mrange(d); S.mc[k] = await q(sb.from('shifts').select('*').gte('date', a).lte('date', b).order('date').order('start_time')); }
+  return S.mc[k];
+}
+async function adminEntries(d) {
+  const k = mkey(d);
+  if (!S.ec[k]) { const [a, b] = mrange(d); S.ec[k] = await q(sb.from('time_entries').select('*').gte('date', a).lte('date', b).order('clock_in')); }
+  return S.ec[k];
+}
+
+async function loadAll() {
+  const uid = S.uid, y = new Date().getFullYear();
+  const [me, emps, wage, rules, notifs, abs, swaps, entries, mine] = await Promise.all([
+    sb.from('employees').select('*').eq('id', uid).maybeSingle(),
+    sb.from('employees').select('*').order('full_name'),
+    sb.from('wages').select('*').eq('employee_id', uid).maybeSingle(),
+    sb.from('pay_rules').select('*').order('created_at'),
+    sb.from('notifications').select('*').eq('user_id', uid).order('created_at', { ascending: false }).limit(60),
+    sb.from('absences').select('*, shift:shifts(*)').order('created_at', { ascending: false }).limit(300),
+    sb.from('swap_requests').select('*, shift:shifts(*)').order('created_at', { ascending: false }).limit(200),
+    sb.from('time_entries').select('*').eq('employee_id', uid).gte('date', `${y - 1}-01-01`).order('clock_in', { ascending: false }),
+    sb.from('shifts').select('*').eq('employee_id', uid).eq('published', true).gte('date', `${y - 1}-01-01`).lte('date', ymd(addDays(new Date(), 120))).order('date').order('start_time'),
+  ]);
+  if (!me.data || !me.data.active) { await sb.auth.signOut(); S.me = null; toast('Kontoen er ikke aktiv. Kontakt administrator.'); return; }
+  Object.assign(S, { me: me.data, emps: emps.data || [], wage: wage.data, rules: rules.data || [], notifs: notifs.data || [],
+    abs: abs.data || [], swaps: swaps.data || [], entries: entries.data || [], myShifts: mine.data || [], mc: {}, ec: {} });
+  if (S.me.is_admin) {
+    const [w, up, pend] = await Promise.all([
+      sb.from('wages').select('*'),
+      sb.from('shifts').select('*').gte('date', ymd(addDays(new Date(), -1))).lte('date', ymd(addDays(new Date(), 31))).order('date').order('start_time'),
+      sb.from('time_entries').select('id', { count: 'exact', head: true }).eq('status', 'registrert').not('clock_out', 'is', null),
+    ]);
+    S.wages = Object.fromEntries((w.data || []).map(x => [x.employee_id, x.hourly_rate]));
+    S.upcoming = up.data || []; S.pending = pend.count || 0;
+  }
+}
+async function refresh() { await loadAll(); await render(); if (S.sheetFn && S.sheetLive) await renderSheet(); }
+
+// ---------- staffing ----------
+function absFor(shiftId) { return S.abs.find(a => a.shift_id === shiftId); }
+function status(s, day) {
+  if (s.status === 'avlyst') return ['Avlyst', 'grey'];
+  if (s.status === 'byttet') return ['Byttet bort', 'grey'];
+  if (s.status === 'fravaer') {
+    const cover = day.some(x => x.replaces_shift_id === s.id && live(x));
+    const a = absFor(s.id); // RLS: kun egen eller alle for administrator
+    return [(a ? ABS[a.type] : 'Fravær') + (cover ? '' : ' · ubesatt'), cover ? 'amber' : 'red'];
+  }
+  if (s.kind === 'overtar') return ['Tar over vakten', 'blue'];
+  if (s.kind === 'ekstra') return ['Ekstra', 'blue'];
+  return ['Møter', 'green'];
+}
+async function staffing(ds) {
+  const all = (await monthShifts(parseYmd(ds))).filter(s => s.date === ds);
+  const admin = S.me.is_admin, mode = S.dayMode;
+  const modes = [['oppdatert', 'Oppdatert'], ['opprinnelig', 'Opprinnelig plan']];
+  if (admin) modes.push(['faktisk', 'Faktisk']);
+  let html = seg('dayMode', mode, modes);
+  if (mode === 'faktisk' && admin) {
+    const es = (await adminEntries(parseYmd(ds))).filter(e => e.date === ds);
+    const missing = all.filter(s => live(s) && s.employee_id && !es.some(e => e.shift_id === s.id));
+    return html + ROLES.map(r => {
+      const xs = es.filter(e => e.role === r);
+      const miss = missing.filter(s => s.role === r);
+      return `<div class="role-h"><span class="dot ${r}"></span>${ROLE_PL[r]} · ${xs.length}</div><div class="list">${
+        xs.map(e => `<button class="row" data-act="entryAdmin" data-id="${e.id}"><div class="grow"><b>${esc(name(e.employee_id))}</b><div class="small muted">Plan ${e.planned_start ? t5(e.planned_start) + '–' + t5(e.planned_end) : '–'} · Faktisk ${hm(new Date(e.clock_in))}–${e.clock_out ? hm(new Date(e.clock_out)) : 'pågår'}</div></div>${chip(...TE[e.status])}</button>`).join('') +
+        miss.map(s => `<div class="row"><div class="grow"><b>${esc(name(s.employee_id))}</b><div class="small muted">Plan ${plan(s)}</div></div>${chip('Ikke registrert', 'grey')}</div>`).join('') ||
+        '<div class="empty small">Ingen registreringer</div>'}</div>`;
+    }).join('');
+  }
+  const list = mode === 'opprinnelig' ? all.filter(s => s.kind === 'ordinar') : all;
+  return html + ROLES.map(r => {
+    const xs = list.filter(s => s.role === r).sort(byStart);
+    const n = mode === 'opprinnelig' ? xs.length : xs.filter(live).length;
+    return `<div class="role-h"><span class="dot ${r}"></span>${ROLE_PL[r]} · ${n}</div><div class="list">${xs.map(s => {
+      const [lbl, c] = status(s, all), off = mode !== 'opprinnelig' && !live(s);
+      const repl = s.replaces_shift_id && all.find(x => x.id === s.replaces_shift_id);
+      const inner = `<div class="grow"><b class="${off ? 'strike' : ''}">${esc(name(s.employee_id))}</b><div class="small muted num">${plan(s)}${repl ? ' · for ' + esc(firstName(name(repl.employee_id))) : ''}${s.notes ? ' · ' + esc(s.notes) : ''}</div></div>${mode === 'opprinnelig' ? '' : chip(lbl, c)}`;
+      return admin ? `<button class="row ${s.published ? '' : 'unpub'}" data-act="editShift" data-id="${s.id}">${inner}</button>` : `<div class="row">${inner}</div>`;
+    }).join('') || '<div class="empty small">Ingen</div>'}</div>`;
+  }).join('');
+}
+
+// ---------- visninger ----------
+function nextShift() {
+  const now = new Date();
+  return S.myShifts.find(s => live(s) && itemFromShift(s).end > now && !S.entries.some(e => e.shift_id === s.id && done(e)));
+}
+const openEntry = () => S.entries.find(e => !e.clock_out);
+
+function vHome() {
+  const t = today(), n = nextShift(), oe = openEntry();
+  const ws = ymd(weekStart(new Date())), we = ymd(addDays(weekStart(new Date()), 6));
+  const [ma, mb] = mrange(new Date());
+  const mEntries = entriesIn(ma, mb), earned = pay(mEntries);
+  const left = S.myShifts.filter(s => live(s) && s.date >= t && s.date <= mb && !S.entries.some(e => e.shift_id === s.id && done(e)));
+  const leftPay = computePay(left.filter(s => s.date > t || !S.entries.some(e => e.shift_id === s.id)).map(itemFromShift), S.wage?.hourly_rate, S.rules, S.uid).total;
+  const unread = S.notifs.filter(x => !x.read);
+  const up = S.myShifts.filter(s => s.date >= t && s !== n && live(s)).slice(0, 5);
+  let adminBox = '';
+  if (S.me.is_admin) {
+    const na = S.abs.filter(a => a.status === 'ny').length, ns = S.swaps.filter(s => s.status === 'venter').length;
+    const items = [[na, 'nye fravær'], [ns, 'vaktbytter venter'], [S.pending, 'timelister til godkjenning']].filter(x => x[0]);
+    adminBox = items.map(([c, l]) => `<button class="alert" data-act="tab" data-v="admin">${I.admin}<span>${c} ${l}</span></button>`).join('');
+    if (adminBox) adminBox = `<div style="margin-bottom:14px">${adminBox}</div>`;
+  }
+  const hero = oe
+    ? `<div class="hero"><div class="k">Du er på jobb</div><div class="big">Stemplet inn ${hm(new Date(oe.clock_in))}</div><div class="time" id="elapsed">${hmin(Math.round((Date.now() - new Date(oe.clock_in)) / 60000))}</div><button class="btn wide" data-act="clockOut">Stemple ut</button></div>`
+    : n ? `<div class="hero"><div class="k">Neste vakt</div><div class="big">${n.date === t ? 'I dag' : fmtDay(n.date)}</div><div class="time">${plan(n)} · ${ROLE[n.role]}</div>${n.notes ? `<div class="small" style="opacity:.85;margin-top:4px">${esc(n.notes)}</div>` : ''}${n.date === t ? '<button class="btn wide" data-act="clockIn">Stemple inn</button>' : ''}</div>`
+    : `<div class="hero"><div class="k">Neste vakt</div><div class="big">Ingen planlagte vakter</div><div class="small" style="opacity:.85">Nye vakter dukker opp her når vaktplanen publiseres.</div></div>`;
+  return `<header class="top"><div><div class="eyebrow">${fmtDay(t)}</div><h1>Hei, ${esc(firstName(S.me.full_name))}</h1></div>${bell()}</header>
+  ${adminBox}${hero}
+  <div class="grid2" style="margin-top:12px">
+    <div class="card stat"><div class="k">Denne uken</div><div class="v">${hrs(sumMin(entriesIn(ws, we)))} t</div><div class="s">arbeidstimer</div></div>
+    <div class="card stat"><div class="k">Denne måneden</div><div class="v">${hrs(sumMin(mEntries))} t</div><div class="s">arbeidstimer</div></div>
+    <div class="card stat"><div class="k">Estimert lønn</div><div class="v">${kr(earned.total)}</div><div class="s">brutto hittil${leftPay ? ` · +${kr(leftPay)} planlagt` : ''}</div></div>
+    <div class="card stat"><div class="k">Vakter igjen</div><div class="v">${left.length}</div><div class="s">i ${new Date().toLocaleDateString('nb-NO', { month: 'long' })}</div></div>
+  </div>
+  <div class="btns" style="margin-top:12px"><button class="btn sec" style="flex:1" data-act="absence">Meld fravær</button><button class="btn sec" style="flex:1" data-act="tab" data-v="plan" data-sub="bemanning">Hvem jobber i dag?</button></div>
+  <h2>Endringer</h2>
+  <div class="list">${unread.slice(0, 4).map(x => `<button class="row" data-act="notifs"><span class="dot" style="background:var(--acc)"></span><div class="grow"><b>${esc(x.title)}</b><div class="small muted">${esc(x.body)}</div></div></button>`).join('') || '<div class="empty small">Ingen nye endringer</div>'}</div>
+  <h2>Kommende arbeidsdager</h2>
+  <div class="list">${up.map(s => dayRow(s.date, s)).join('') || '<div class="empty small">Ingen flere vakter er publisert ennå</div>'}</div>`;
+}
+
+function bell() {
+  const n = S.notifs.filter(x => !x.read).length;
+  return `<button class="iconbtn" data-act="notifs" aria-label="Varsler${n ? ', ' + n + ' uleste' : ''}">${I.bell}${n ? `<span class="badge">${n}</span>` : ''}</button>`;
+}
+function dayRow(ds, s, extra = '') {
+  const d = parseYmd(ds);
+  return `<button class="row day ${s ? '' : 'free'} ${ds === today() ? 'today' : ''}" data-act="day" data-d="${ds}"><div class="d"><b>${d.getDate()}</b><span>${d.toLocaleDateString('nb-NO', { weekday: 'short' }).replace('.', '')}</span></div><div class="grow">${
+    s ? `<b class="num ${live(s) ? '' : 'strike'}">${plan(s)}</b><div class="small muted">${ROLE[s.role]}${s.kind === 'overtar' ? ' · overtatt vakt' : s.kind === 'ekstra' ? ' · ekstravakt' : ''}</div>` : '<b>FRI</b>'}</div>${s ? (live(s) ? `<span class="dot ${s.role}"></span>` : chip(status(s, [])[0], status(s, [])[1])) : ''}${extra}</button>`;
+}
+
+async function vPlan() {
+  const head = `<header class="top"><div><div class="eyebrow">Avdeling 307</div><h1>Vaktplan</h1></div>${bell()}</header>` + seg('planSub', S.planSub, [['min', 'Min plan'], ['bemanning', 'Bemanning']]);
+  if (S.planSub === 'bemanning') {
+    return head + `<div class="monthnav"><button class="iconbtn" data-act="dnav" data-v="-1" aria-label="Forrige dag">‹</button><div style="text-align:center"><h3>${fmtDay(S.day)}</h3>${S.day !== today() ? '<button class="btn ghost sm" data-act="dnav" data-v="0">Til i dag</button>' : '<div class="small muted">I dag</div>'}</div><button class="iconbtn" data-act="dnav" data-v="1" aria-label="Neste dag">›</button></div>` + await staffing(S.day);
+  }
+  const all = await monthShifts(S.month);
+  const mine = all.filter(s => s.employee_id === S.uid && s.published);
+  const d0 = S.month, days = new Date(d0.getFullYear(), d0.getMonth() + 1, 0).getDate(), lead = isoDow(d0) - 1, t = today();
+  const pick = ds => mine.filter(s => s.date === ds).sort((a, b) => live(b) - live(a))[0];
+  let cells = WD.map(w => `<div class="wd">${w}</div>`).join('') + '<span></span>'.repeat(lead);
+  for (let i = 1; i <= days; i++) {
+    const ds = ymd(new Date(d0.getFullYear(), d0.getMonth(), i)), s = pick(ds);
+    cells += `<button class="${s ? 'work' : ''} ${ds === t ? 'today' : ''} ${s && !live(s) ? 'abs' : ''}" data-act="day" data-d="${ds}" aria-label="${fmtDay(ds)}${s ? ', ' + plan(s) : ', fri'}"><span class="n">${i}</span>${s ? `<span class="dot ${s.role}"></span><span class="t">${t5(s.start_time)}</span>` : ''}</button>`;
+  }
+  let rows = '';
+  for (let i = 1; i <= days; i++) { const ds = ymd(new Date(d0.getFullYear(), d0.getMonth(), i)); rows += dayRow(ds, pick(ds)); }
+  const mins = mine.filter(live).reduce((m, s) => m + workedMin(itemFromShift(s)), 0);
+  return head + mnav('month', S.month) + `<div class="cal">${cells}</div>
+    <div class="grid3" style="margin-top:10px"><div class="card stat"><div class="k">Vakter</div><div class="v">${mine.filter(live).length}</div></div><div class="card stat"><div class="k">Planlagt</div><div class="v">${hrs(mins)} t</div></div><div class="card stat"><div class="k">Fri</div><div class="v">${days - new Set(mine.filter(live).map(s => s.date)).size}</div></div></div>
+    <h2>Dag for dag</h2><div class="list">${rows}</div>`;
+}
+
+function statBlock(label, es, shiftsCount, extra = '') {
+  const p = pay(es);
+  return `<div class="grid3"><div class="card stat"><div class="k">Vakter</div><div class="v">${shiftsCount}</div></div><div class="card stat"><div class="k">Timer</div><div class="v">${hrs(p.minutes)}</div></div><div class="card stat"><div class="k">Brutto</div><div class="v" style="font-size:20px">${kr(p.total)}</div></div></div>${extra}<p class="note">${label} · estimert brutto basert på registrert arbeidstid</p>`;
+}
+function vTimer() {
+  const oe = openEntry(), t = today(), now = new Date();
+  const todays = S.myShifts.find(s => s.date === t && live(s) && !S.entries.some(e => e.shift_id === s.id));
+  const clock = oe
+    ? `<div class="card" style="text-align:center"><div class="muted small">Stemplet inn ${hm(new Date(oe.clock_in))}${oe.planned_start ? ` · plan ${t5(oe.planned_start)}–${t5(oe.planned_end)}` : ''}</div><div class="clock" id="elapsed">${hmin(Math.round((now - new Date(oe.clock_in)) / 60000))}</div><button class="btn wide" data-act="clockOut">Stemple ut</button></div>`
+    : `<div class="card" style="text-align:center"><div class="muted small">${todays ? `Dagens vakt ${plan(todays)} · ${ROLE[todays.role]}` : 'Ingen planlagt vakt nå'}</div><div class="clock">${hm(now)}</div><button class="btn wide" data-act="clockIn">${todays ? 'Stemple inn' : 'Stemple inn (ekstra arbeid)'}</button></div>`;
+  const ws = weekStart(now), y = now.getFullYear(), [ma, mb] = mrange(now);
+  let block;
+  if (S.timerSub === 'uke') {
+    const es = entriesIn(ymd(ws), ymd(addDays(ws, 6)));
+    const bars = WD.map((w, i) => { const ds = ymd(addDays(ws, i)); return [w, sumMin(es.filter(e => e.date === ds))]; });
+    block = statBlock('Uke ' + weekNo(now), es, es.filter(done).length, chart(bars, v => hrs(v)));
+  } else if (S.timerSub === 'maned') {
+    const es = entriesIn(ma, mb), weeks = Math.max(1, (Math.min(now, parseYmd(mb)) - parseYmd(ma)) / 6048e5);
+    block = statBlock(fmtMonth(now), es, es.filter(done).length, `<div class="card stat" style="margin-top:8px"><div class="k">Snitt per uke</div><div class="v">${hrs(sumMin(es) / weeks)} t</div></div>`);
+  } else {
+    const es = entriesIn(`${y}-01-01`, `${y}-12-31`);
+    const bars = Array.from({ length: 12 }, (_, m) => { const [a, b] = mrange(new Date(y, m, 1)); return [cap(new Date(y, m, 1).toLocaleDateString('nb-NO', { month: 'short' })).replace('.', ''), pay(entriesIn(a, b, es)).total]; });
+    block = statBlock(`Hittil i ${y}`, es, es.filter(done).length, chart(bars, v => nf0.format(v / 1000) + 'k'));
+  }
+  const hist = S.entries.slice(0, 60).map(e => {
+    const w = done(e) ? workedMin(itemFromEntry(e)) : null;
+    return `<button class="row" data-act="entry" data-id="${e.id}"><div class="grow"><b>${fmtDay(e.date, { weekday: 'short', day: 'numeric', month: 'short' })}</b><div class="small muted num">${e.planned_start ? `Plan ${t5(e.planned_start)}–${t5(e.planned_end)} · ` : 'Uten plan · '}Faktisk ${hm(new Date(e.clock_in))}–${e.clock_out ? hm(new Date(e.clock_out)) : 'pågår'}${e.break_min ? ` · pause ${e.break_min} min` : ''}</div>${e.admin_note ? `<div class="small muted">Merknad: ${esc(e.admin_note)}</div>` : ''}</div><div style="text-align:right"><b class="num">${w == null ? '–' : hmin(w)}</b><div>${chip(...TE[e.status])}</div></div></button>`;
+  }).join('');
+  return `<header class="top"><div><div class="eyebrow">Timeliste</div><h1>Timer</h1></div>${bell()}</header>${clock}
+    <div class="btns" style="margin-top:10px"><button class="btn sec" style="flex:1" data-act="entry">Registrer manuelt</button></div>
+    <h2>Statistikk</h2>${seg('timerSub', S.timerSub, [['uke', 'Denne uken'], ['maned', 'Denne måneden'], ['ar', 'Hittil i år']])}${block}
+    <h2>Historikk</h2><div class="list">${hist || '<div class="empty small">Ingen registreringer ennå</div>'}</div>`;
+}
+function weekNo(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() + 4 - isoDow(x)); return Math.ceil(((x - new Date(x.getFullYear(), 0, 1)) / 864e5 + 1) / 7); }
+function chart(bars, fmt) {
+  const max = Math.max(1, ...bars.map(b => b[1]));
+  return `<div class="card" style="margin-top:8px"><div class="bars">${bars.map(([l, v]) => `<div class="b ${v ? '' : 'dim'}" title="${esc(fmt(v))}"><span>${v ? esc(fmt(v)) : ''}</span><i style="height:${Math.max(2, v / max * 100)}%"></i><span>${esc(l)}</span></div>`).join('')}</div></div>`;
+}
+
+function payslip(d, es, shifts, rate, empId) {
+  const [a, b] = mrange(d), me = entriesIn(a, b, es);
+  const earned = computePay(me.filter(done).map(itemFromEntry), rate, S.rules, empId);
+  const approved = computePay(me.filter(e => done(e) && e.status !== 'registrert').map(itemFromEntry), rate, S.rules, empId);
+  const planned = computePay(shifts.filter(s => live(s) && s.date >= a && s.date <= b).map(itemFromShift), rate, S.rules, empId);
+  return { earned, approved, planned, count: me.filter(done).length };
+}
+function vProfil() {
+  const rate = S.wage?.hourly_rate, ps = payslip(S.pmonth, S.entries, S.myShifts, rate, S.uid), y = new Date().getFullYear();
+  const months = Array.from({ length: new Date().getMonth() + 1 }, (_, m) => {
+    const p = payslip(new Date(y, m, 1), S.entries, S.myShifts, rate, S.uid);
+    return [new Date(y, m, 1), p.earned];
+  }).reverse();
+  return `<header class="top"><div><div class="eyebrow">Ansattnr ${esc(S.me.ansattnr)} · ${ROLE[S.me.position]}${S.me.is_admin ? ' · Administrator' : ''}</div><h1>${esc(S.me.full_name)}</h1></div>${bell()}</header>
+  <h2 style="margin-top:6px">Min lønn</h2>${mnav('pmonth', S.pmonth)}
+  <div class="card">
+    <div class="kv"><span>Timelønn</span><b>${rate != null ? kr(rate) : 'Ikke satt'}</b></div>
+    <div class="kv"><span>Arbeidstimer</span><b>${hrs(ps.earned.minutes)} t</b></div>
+    <div class="kv"><span>Vakter</span><b>${ps.count}</b></div>
+    <div class="kv"><span>Grunnlønn</span><b>${kr(ps.earned.base)}</b></div>
+    ${ps.earned.addons.map(x => `<div class="kv"><span>${esc(x.name)}</span><b>${kr(x.amount)}</b></div>`).join('') || '<div class="kv"><span class="muted">Tillegg</span><span class="muted">Ingen denne måneden</span></div>'}
+    <div class="kv" style="align-items:baseline"><span>Estimert brutto</span><span class="total num">${kr(ps.earned.total)}</span></div>
+  </div>
+  <div class="grid3" style="margin-top:10px">
+    <div class="card stat"><div class="k">Planlagt</div><div class="v" style="font-size:18px">${kr(ps.planned.total)}</div><div class="s">${hrs(ps.planned.minutes)} t etter vaktplan</div></div>
+    <div class="card stat"><div class="k">Opptjent</div><div class="v" style="font-size:18px">${kr(ps.earned.total)}</div><div class="s">registrerte timer</div></div>
+    <div class="card stat"><div class="k">Godkjent</div><div class="v" style="font-size:18px">${kr(ps.approved.total)}</div><div class="s">godkjent av leder</div></div>
+  </div>
+  <p class="note">Alle beløp er estimert brutto før skatt og kan avvike fra faktisk utbetalt lønn. Lønnen din er bare synlig for deg og administrator.</p>
+  <h2>Historikk ${y}</h2><div class="list">${months.map(([d, p]) => `<div class="row"><div class="grow"><b>${fmtMonth(d)}</b><div class="small muted">${hrs(p.minutes)} timer</div></div><b class="num">${kr(p.total)}</b></div>`).join('')}</div>
+  <h2>Konto</h2><div class="list">
+    <button class="row" data-act="notifs"><div class="grow">Varsler</div><span class="muted">›</span></button>
+    <button class="row" data-act="enableNotif"><div class="grow">Varsler på denne enheten</div><span class="muted small">${'Notification' in window ? ({ granted: 'På', denied: 'Blokkert' }[Notification.permission] || 'Slå på') : 'Ikke støttet'}</span></button>
+    <button class="row" data-act="password"><div class="grow">Bytt passord</div><span class="muted">›</span></button>
+    <button class="row" data-act="logout"><div class="grow" style="color:var(--red)">Logg ut</div></button>
+  </div>`;
+}
+
+// ---------- administrator ----------
+async function vAdmin() {
+  const head = `<header class="top"><div><div class="eyebrow">Avdeling 307</div><h1>Administrasjon</h1></div>${bell()}</header>` +
+    seg('adminSub', S.adminSub, [['oversikt', 'Oversikt'], ['vaktplan', 'Vaktplan'], ['ansatte', 'Ansatte'], ['timer', 'Timer'], ['lonn', 'Tillegg'], ['logg', 'Logg']]);
+  return head + await ({ oversikt: aOverview, vaktplan: aPlan, ansatte: aEmps, timer: aTimer, lonn: aRules, logg: aLog })[S.adminSub]();
+}
+async function aOverview() {
+  const t = today(), tomorrow = ymd(addDays(new Date(), 1)), up = S.upcoming;
+  const open = up.filter(s => s.date >= t && s.status === 'fravaer' && !up.some(x => x.replaces_shift_id === s.id && live(x)));
+  const newAbs = S.abs.filter(a => a.status === 'ny'), sw = S.swaps.filter(s => s.status === 'venter');
+  const count = ds => ROLES.map(r => `<div class="card stat"><div class="k">${ROLE_PL[r]}</div><div class="v">${up.filter(s => s.date === ds && s.role === r && live(s)).length}</div></div>`).join('');
+  const sh = s => s ? `${fmtDay(s.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${plan(s)} · ${ROLE[s.role]}` : 'Slettet vakt';
+  return `<h2 style="margin-top:0">På jobb i dag</h2><div class="grid3">${count(t)}</div>
+  <h2>I morgen</h2><div class="grid3">${count(tomorrow)}</div>
+  <h2>Ubesatte vakter ${open.length ? chip(open.length, 'red') : ''}</h2><div class="list">${open.map(s => `<div class="row wrap"><div class="grow"><b>${sh(s)}</b><div class="small muted">Opprinnelig: ${esc(name(s.employee_id))}</div></div><button class="btn sm" data-act="cover" data-id="${s.id}">Sett inn</button></div>`).join('') || '<div class="empty small">Alle vakter er bemannet</div>'}</div>
+  <h2>Nye fravær</h2><div class="list">${newAbs.map(a => `<div class="row wrap"><div class="grow"><b>${esc(name(a.employee_id))}</b> ${chip(ABS[a.type], 'amber')}<div class="small muted">${sh(a.shift)}</div>${a.note ? `<div class="small muted">«${esc(a.note)}»</div>` : ''}</div><div class="btns" style="justify-content:flex-end"><button class="btn sm sec" data-act="absOk" data-id="${a.id}">Bekreft</button><button class="btn sm" data-act="cover" data-id="${a.shift_id}">Sett inn vikar</button></div></div>`).join('') || '<div class="empty small">Ingen nye fraværsmeldinger</div>'}</div>
+  <h2>Vaktbytter</h2><div class="list">${sw.map(r => `<div class="row wrap"><div class="grow"><b>${esc(name(r.from_employee))}</b>${r.to_employee ? ' → ' + esc(name(r.to_employee)) : ''}<div class="small muted">${sh(r.shift)}</div>${r.message ? `<div class="small muted">«${esc(r.message)}»</div>` : ''}</div><button class="btn sm" data-act="swapDecide" data-id="${r.id}">Behandle</button></div>`).join('') || '<div class="empty small">Ingen ventende forespørsler</div>'}</div>
+  <h2>Timelister</h2><button class="alert" data-act="seg" data-k="adminSub" data-v="timer">${I.clock}<span>${S.pending} registreringer venter på godkjenning</span></button>`;
+}
+async function aPlan() {
+  const all = await monthShifts(S.month), unpub = all.filter(s => !s.published).length;
+  const d0 = S.month, days = new Date(d0.getFullYear(), d0.getMonth() + 1, 0).getDate();
+  let html = mnav('month', S.month) + `<div class="btns" style="margin-bottom:6px"><button class="btn" data-act="publish" ${unpub ? '' : 'disabled'}>Publiser${unpub ? ` (${unpub})` : 'ert'}</button><button class="btn sec" data-act="editShift">+ Ny vakt</button><button class="btn sec" data-act="copy">Kopier uke/måned</button></div>
+    <p class="note" style="margin-bottom:8px">${all.length} vakter · ${unpub ? `${unpub} upubliserte (stiplet) er bare synlige for administrator` : 'alt er publisert'}</p>`;
+  for (let i = 1; i <= days; i++) {
+    const ds = ymd(new Date(d0.getFullYear(), d0.getMonth(), i)), xs = all.filter(s => s.date === ds).sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role) || byStart(a, b));
+    html += `<div class="role-h" style="justify-content:space-between;text-transform:none;letter-spacing:0;font-size:14px;color:var(--ink)"><button class="btn ghost sm" style="padding:0" data-act="day" data-d="${ds}">${fmtDay(ds, { weekday: 'long', day: 'numeric', month: 'short' })}</button><button class="btn ghost sm" data-act="editShift" data-date="${ds}" aria-label="Ny vakt ${fmtDay(ds)}">+ Vakt</button></div>
+      <div class="list">${xs.map(s => { const [l, c] = status(s, xs); return `<button class="row ${s.published ? '' : 'unpub'}" data-act="editShift" data-id="${s.id}"><span class="dot ${s.role}"></span><div class="grow"><b class="${live(s) ? '' : 'strike'}">${esc(name(s.employee_id))}</b><div class="small muted num">${plan(s)} · ${ROLE[s.role]}${s.break_min ? ` · pause ${s.break_min} min` : ''}</div></div>${chip(l, c)}</button>`; }).join('') || '<div class="empty small">Ingen vakter</div>'}</div>`;
+  }
+  return html;
+}
+async function aEmps() {
+  return `<div class="btns" style="margin-bottom:12px"><button class="btn" data-act="emp">+ Ny ansatt</button></div><div class="list">${S.emps.map(e => `<button class="row" data-act="emp" data-id="${e.id}"><span class="dot ${e.position}"></span><div class="grow"><b class="${e.active ? '' : 'strike'}">${esc(e.full_name)}</b><div class="small muted">Nr ${esc(e.ansattnr)} · ${ROLE[e.position]}${e.is_admin ? ' · Administrator' : ''}${e.active ? '' : ' · Deaktivert'}</div></div><b class="num">${S.wages[e.id] != null ? kr(S.wages[e.id]) + '/t' : '–'}</b></button>`).join('')}</div>`;
+}
+async function aTimer() {
+  const es = await adminEntries(S.month);
+  const rows = S.emps.map(e => {
+    const mine = es.filter(x => x.employee_id === e.id && done(x)); if (!mine.length) return '';
+    const r = S.wages[e.id], all = computePay(mine.map(itemFromEntry), r, S.rules, e.id), ok = computePay(mine.filter(x => x.status !== 'registrert').map(itemFromEntry), r, S.rules, e.id);
+    return `<tr><td>${esc(e.full_name)}</td><td class="r">${hrs(all.minutes)}</td><td class="r">${kr(all.total)}</td><td class="r">${kr(ok.total)}</td></tr>`;
+  }).join('');
+  const list = es.filter(e => S.teFilter === 'alle' || e.status === 'registrert').sort((a, b) => b.clock_in.localeCompare(a.clock_in));
+  const ready = list.filter(e => e.status === 'registrert' && done(e));
+  return mnav('month', S.month) + `<h2 style="margin-top:0">Lønnsgrunnlag</h2><div class="card scroll"><table><thead><tr><th>Ansatt</th><th class="r">Timer</th><th class="r">Estimert</th><th class="r">Godkjent</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="muted">Ingen registrerte timer</td></tr>'}</tbody></table></div>
+  <p class="note">Estimert brutto etter timelønn og lønnsregler.</p>
+  <h2>Registreringer</h2>${seg('teFilter', S.teFilter, [['venter', 'Til godkjenning'], ['alle', 'Alle']])}
+  ${ready.length ? `<button class="btn wide" style="margin-bottom:10px" data-act="approveAll">Godkjenn alle ${ready.length} fullførte</button>` : ''}
+  <div class="list">${list.map(e => `<button class="row" data-act="entryAdmin" data-id="${e.id}"><div class="grow"><b>${esc(name(e.employee_id))}</b><div class="small muted num">${fmtDay(e.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${e.planned_start ? `plan ${t5(e.planned_start)}–${t5(e.planned_end)} · ` : ''}faktisk ${hm(new Date(e.clock_in))}–${e.clock_out ? hm(new Date(e.clock_out)) : 'pågår'}</div></div><div style="text-align:right"><b class="num">${done(e) ? hmin(workedMin(itemFromEntry(e))) : '–'}</b><div>${chip(...TE[e.status])}</div></div></button>`).join('') || '<div class="empty small">Ingen registreringer</div>'}</div>`;
+}
+async function aRules() {
+  const desc = r => r.kind === 'tid' ? `${kr(r.amount)}/t · ${r.weekdays.length === 7 ? 'alle dager' : r.weekdays.map(i => WD[i - 1]).join(', ')} · ${t5(r.from_time)}–${t5(r.to_time)}` : `${r.amount} % over ${r.threshold_hours} t per ${r.period}`;
+  return `<div class="btns" style="margin-bottom:12px"><button class="btn" data-act="rule">+ Nytt tillegg</button></div><div class="list">${S.rules.map(r => `<button class="row" data-act="rule" data-id="${r.id}"><div class="grow"><b class="${r.active ? '' : 'strike'}">${esc(r.name)}</b><div class="small muted">${desc(r)}${r.role ? ' · kun ' + ROLE[r.role] : ''}${r.employee_id ? ' · kun ' + esc(name(r.employee_id)) : ''}</div></div>${r.active ? chip('Aktiv', 'green') : chip('Av', 'grey')}</button>`).join('') || '<div class="empty small">Ingen tillegg er konfigurert</div>'}</div>
+  <p class="note">Tillegg beregnes automatisk ut fra registrert arbeidstid. Kveldstillegg gjelder minuttene innenfor tidsrommet; overtid gjelder timer over grensen per dag eller uke.</p>`;
+}
+async function aLog() {
+  const rows = await q(sb.from('audit_log').select('*').order('at', { ascending: false }).limit(150));
+  return `<div class="list">${rows.map(r => {
+    const changed = r.old_data && r.new_data ? Object.keys(r.new_data).filter(k => !['updated_at', 'approved_at'].includes(k) && JSON.stringify(r.new_data[k]) !== JSON.stringify(r.old_data[k])) : [];
+    const d = r.new_data || r.old_data || {};
+    const who = d.employee_id || d.from_employee || d.id;
+    return `<div class="row"><div class="grow"><b>${TABLES[r.table_name] || r.table_name} ${({ INSERT: 'opprettet', UPDATE: 'endret', DELETE: 'slettet' })[r.action]}</b><div class="small muted">${esc(r.actor ? name(r.actor) : 'System')} · ${new Date(r.at).toLocaleString('nb-NO', { dateStyle: 'short', timeStyle: 'short' })}${who && S.emps.some(e => e.id === who) ? ' · gjelder ' + esc(name(who)) : ''}${d.date ? ' · ' + esc(d.date) : ''}${changed.length ? ' · ' + esc(changed.join(', ')) : ''}</div></div></div>`;
+  }).join('') || '<div class="empty small">Tom logg</div>'}</div>`;
+}
+
+// ---------- rendering ----------
+async function render() {
+  const app = $('#app');
+  if (!S.me) return renderLogin();
+  const tabs = [['hjem', 'Hjem', I.home], ['plan', 'Vaktplan', I.cal], ['timer', 'Timer', I.clock], ['profil', 'Profil', I.user]];
+  if (S.me.is_admin) tabs.push(['admin', 'Admin', I.admin]);
+  let body;
+  try { body = await ({ hjem: vHome, plan: vPlan, timer: vTimer, profil: vProfil, admin: vAdmin })[S.tab](); }
+  catch (e) { console.error(e); body = `<div class="empty">Noe gikk galt: ${esc(e.message)}</div>`; }
+  app.innerHTML = `<main>${body}</main><nav class="tabs" aria-label="Hovedmeny"><div>${tabs.map(([k, l, i]) => `<button data-act="tab" data-v="${k}" ${S.tab === k ? 'aria-current="page"' : ''}>${i}${l}</button>`).join('')}</div></nav>`;
+}
+function renderLogin() {
+  $('#app').innerHTML = `<div class="login"><div class="box"><div class="logo">307</div><h1>Vaktplan</h1><p class="muted" style="margin:6px 0 24px">Peppes Pizza Lillestrøm · avdeling 307</p>
+  <form data-form="login"><label class="f"><span>Ansattnr</span><input name="nr" inputmode="numeric" autocomplete="username" required pattern="[0-9]{1,10}"></label>
+  <label class="f"><span>Passord</span><input name="pw" type="password" autocomplete="current-password" required></label><div class="err" id="lerr"></div>
+  <button class="btn wide">Logg inn</button></form><p class="note" style="text-align:center;margin-top:16px">Glemt passord? Kontakt administrator.</p></div></div>`;
+}
+
+// ---------- ark (bottom sheets) ----------
+async function openSheet(fn, liveSheet = false) { S.sheetFn = fn; S.sheetLive = liveSheet; await renderSheet(); }
+async function renderSheet() {
+  const el = $('#sheet'), y = el.querySelector('.panel')?.scrollTop;
+  el.innerHTML = `<div class="panel" role="dialog" aria-modal="true"><div class="grab"></div>${await S.sheetFn()}</div>`;
+  el.hidden = false; if (y) el.querySelector('.panel').scrollTop = y;
+  if (!S.sheetLive) el.querySelector('input:not([type=hidden]),select,textarea')?.focus({ preventScroll: true });
+}
+function closeSheet() { $('#sheet').hidden = true; $('#sheet').innerHTML = ''; S.sheetFn = null; }
+const sheetHead = t => `<div class="head"><h3 style="font-size:20px">${t}</h3><button class="btn ghost" data-act="close">Lukk</button></div>`;
+const field = (label, input) => `<label class="f"><span>${label}</span>${input}</label>`;
+
+async function sheetDay(ds) {
+  const all = (await monthShifts(parseYmd(ds))).filter(s => s.date === ds);
+  const mine = all.filter(s => s.employee_id === S.uid && s.published);
+  const ent = S.entries.filter(e => e.date === ds);
+  let html = sheetHead(fmtDay(ds));
+  html += mine.length ? mine.map(s => {
+    const [l, c] = status(s, all), a = absFor(s.id);
+    return `<div class="card" style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;align-items:center"><div><div class="muted small">Din vakt</div><div style="font-size:24px;font-weight:700" class="num">${plan(s)}</div><div>${ROLE[s.role]}${s.break_min ? ` · pause ${s.break_min} min` : ''}</div></div>${chip(l, c)}</div>${s.notes ? `<p class="small muted" style="margin-top:6px">${esc(s.notes)}</p>` : ''}${a ? `<p class="small muted" style="margin-top:6px">Fravær meldt (${ABS[a.type]}) · ${a.status === 'mottatt' ? 'mottatt av leder' : 'venter på leder'}</p>` : ''}
+    ${live(s) && ds >= today() ? `<div class="btns" style="margin-top:12px"><button class="btn sm sec" data-act="absence" data-id="${s.id}">Meld fravær</button><button class="btn sm sec" data-act="swap" data-id="${s.id}">Be om vaktbytte</button></div>` : ''}
+    ${live(s) && ds <= today() && !ent.some(e => e.shift_id === s.id) ? `<button class="btn sm" style="margin-top:10px" data-act="entry" data-shift="${s.id}">Registrer timer</button>` : ''}</div>`;
+  }).join('') : `<div class="card" style="margin-bottom:10px"><b>Du har fri</b></div>`;
+  html += ent.map(e => `<div class="card" style="margin-bottom:10px"><div class="muted small">Registrert arbeidstid</div><b class="num">${hm(new Date(e.clock_in))}–${e.clock_out ? hm(new Date(e.clock_out)) : 'pågår'}</b> ${chip(...TE[e.status])}</div>`).join('');
+  html += `<h2 style="margin-top:18px">Bemanning</h2>` + await staffing(ds);
+  if (S.me.is_admin) html += `<div class="btns" style="margin-top:16px"><button class="btn" data-act="editShift" data-date="${ds}">+ Legg til vakt</button><button class="btn sec" data-act="editShift" data-date="${ds}" data-kind="ekstra">+ Ekstra person</button></div>`;
+  return html;
+}
+
+function sheetAbsence(preId) {
+  const t = today(), list = S.myShifts.filter(s => live(s) && s.date >= t).slice(0, 20);
+  return sheetHead('Meld fravær') + `<form data-form="absence">
+  <h3 style="margin-bottom:6px">Hvilke vakter gjelder det?</h3><div class="list" style="margin-bottom:14px">${list.map(s => `<label class="check"><input type="checkbox" name="shift" value="${s.id}" ${s.id === preId || (!preId && s === list[0]) ? 'checked' : ''}><div class="grow"><b>${fmtDay(s.date)}</b><div class="small muted">${plan(s)} · ${ROLE[s.role]}</div></div></label>`).join('') || '<div class="empty small">Du har ingen kommende vakter</div>'}</div>
+  <h3 style="margin-bottom:6px">Type fravær</h3><div class="list" style="margin-bottom:14px">${Object.entries(ABS).map(([k, l], i) => `<label class="check"><input type="radio" name="type" value="${k}" ${i ? '' : 'checked'}>${l}</label>`).join('')}</div>
+  ${field('Melding til leder (valgfritt)', '<textarea name="note" maxlength="500" placeholder="Kun synlig for administrator"></textarea>')}
+  <p class="note" style="margin:-4px 0 14px">Kollegaer ser bare at du har fravær – aldri årsak eller melding.</p>
+  <button class="btn wide" ${list.length ? '' : 'disabled'}>Send fraværsmelding</button></form>`;
+}
+function sheetSwap(id) {
+  const s = S.myShifts.find(x => x.id === id);
+  return sheetHead('Be om vaktbytte') + `<form data-form="swap"><input type="hidden" name="shift" value="${id}"><div class="card" style="margin-bottom:14px"><b>${fmtDay(s.date)}</b><div class="muted">${plan(s)} · ${ROLE[s.role]}</div></div>
+  ${field('Hvem kan ta vakten? (valgfritt)', `<select name="to">${empOpts(null, s.role, 'Vet ikke – leder finner noen')}</select>`)}
+  ${field('Melding (valgfritt)', '<textarea name="msg" maxlength="500"></textarea>')}<button class="btn wide">Send forespørsel</button></form>`;
+}
+function sheetEntry(id, shiftId) {
+  const e = id && S.entries.find(x => x.id === id), s = S.myShifts.find(x => x.id === (e?.shift_id || shiftId));
+  const lock = e && e.status !== 'registrert';
+  const date = e?.date || s?.date || today();
+  const start = e ? hm(new Date(e.clock_in)) : t5(s?.start_time) || '', end = e?.clock_out ? hm(new Date(e.clock_out)) : (e ? '' : t5(s?.end_time) || '');
+  const opts = S.myShifts.filter(x => x.date >= ymd(addDays(new Date(), -45)) && x.date <= today() && live(x));
+  return sheetHead(e ? 'Registrering' : 'Registrer arbeidstid') + `<form data-form="entry"><input type="hidden" name="id" value="${e?.id || ''}">
+  ${lock ? `<p class="card small" style="margin-bottom:14px">Denne registreringen er ${TE[e.status][0].toLowerCase()} og kan bare endres av administrator.${e.admin_note ? '<br>Merknad: ' + esc(e.admin_note) : ''}</p>` : ''}
+  <fieldset ${lock ? 'disabled' : ''} style="border:0;padding:0;margin:0">
+  ${e ? '' : field('Vakt', `<select name="shift"><option value="">Uten planlagt vakt</option>${opts.map(x => `<option value="${x.id}" ${x.id === s?.id ? 'selected' : ''}>${fmtDay(x.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${plan(x)}</option>`).join('')}</select>`)}
+  ${field('Dato', `<input type="date" name="date" value="${date}" required>`)}
+  <div class="grid2">${field('Startet', `<input type="time" name="start" value="${start}" required>`)}${field('Sluttet', `<input type="time" name="end" value="${end}" ${e && !e.clock_out ? '' : 'required'}>`)}</div>
+  ${field('Pause (minutter)', `<input type="number" name="break" min="0" max="240" value="${e?.break_min ?? s?.break_min ?? 0}" inputmode="numeric">`)}
+  ${e?.planned_start ? `<p class="note" style="margin:-4px 0 12px">Planlagt ${t5(e.planned_start)}–${t5(e.planned_end)}</p>` : ''}
+  <div class="err" id="eerr"></div><button class="btn wide">Lagre</button></fieldset>
+  ${e && !lock ? '<button type="button" class="btn danger wide" style="margin-top:8px" data-act="delEntry" data-id="' + e.id + '">Slett registrering</button>' : ''}</form>`;
+}
+function sheetNotifs() {
+  return sheetHead('Varsler') + `<div class="list">${S.notifs.map(n => `<div class="row"><span class="dot" style="background:${n.read ? 'var(--line)' : 'var(--acc)'}"></span><div class="grow"><b>${esc(n.title)}</b><div class="small muted">${esc(n.body)}</div><div class="small muted">${new Date(n.created_at).toLocaleString('nb-NO', { dateStyle: 'medium', timeStyle: 'short' })}</div></div></div>`).join('') || '<div class="empty small">Ingen varsler</div>'}</div>`;
+}
+async function sheetShift(id, date, kind = 'ordinar') {
+  const s = id ? (await monthShifts(S.month)).concat(S.upcoming).find(x => x.id === id) || (await q(sb.from('shifts').select('*').eq('id', id).single())) : null;
+  const d = s?.date || date || ymd(S.month);
+  const monthPublished = (await monthShifts(parseYmd(d))).some(x => x.published);
+  const a = s && absFor(s.id);
+  return sheetHead(s ? 'Rediger vakt' : kind === 'ekstra' ? 'Ekstra person' : 'Ny vakt') + `<form data-form="shift"><input type="hidden" name="id" value="${s?.id || ''}"><input type="hidden" name="kind" value="${s?.kind || kind}">
+  ${s && !s.published ? '<p class="chip amber" style="margin-bottom:12px">Ikke publisert</p>' : ''}
+  ${s && s.status !== 'aktiv' ? `<p class="card small" style="margin-bottom:12px">${status(s, S.upcoming.concat(S.mc[mkey(parseYmd(s.date))] || []))[0]}${a ? ' · meldt ' + new Date(a.created_at).toLocaleString('nb-NO', { dateStyle: 'short', timeStyle: 'short' }) + (a.note ? ' · «' + esc(a.note) + '»' : '') : ''}</p>` : ''}
+  ${field('Ansatt', `<select name="emp" data-act-change="empRole">${empOpts(s?.employee_id, s?.role, 'Ubesatt')}</select>`)}
+  <div class="grid2">${field('Dato', `<input type="date" name="date" value="${d}" required>`)}${field('Rolle', `<select name="role">${roleOpts(s?.role || 'servitor')}</select>`)}</div>
+  <div class="grid2">${field('Start', `<input type="time" name="start" value="${t5(s?.start_time) || '16:00'}" required>`)}${field('Slutt', `<input type="time" name="end" value="${t5(s?.end_time) || '22:00'}" required>`)}</div>
+  ${field('Pause (minutter)', `<input type="number" name="break" min="0" max="240" value="${s?.break_min ?? 0}" inputmode="numeric">`)}
+  ${field('Notat', `<input name="notes" maxlength="500" value="${esc(s?.notes)}">`)}
+  ${s ? '' : `<div class="f"><span class="small muted" style="display:block;margin:0 0 6px 4px">Gjenta på disse ukedagene ut måneden</span><div class="days7">${WD.map((w, i) => `<label>${w}<input type="checkbox" name="repeat" value="${i + 1}"></label>`).join('')}</div></div>
+  <label class="check" style="border:0"><input type="checkbox" name="publish" ${monthPublished || kind === 'ekstra' ? 'checked' : ''}>Publiser med en gang</label>`}
+  <button class="btn wide" style="margin-top:6px">${s ? 'Lagre endringer' : 'Legg til'}</button></form>
+  ${s ? `<h3 style="margin:20px 0 8px">Bemanning</h3><div class="btns">
+    ${live(s) && s.employee_id ? `<button class="btn sm sec" data-act="adminAbs" data-id="${s.id}" data-t="syk">Syk</button><button class="btn sm sec" data-act="adminAbs" data-id="${s.id}" data-t="kan_ikke">Kan ikke møte</button>` : ''}
+    ${s.status !== 'avlyst' ? `<button class="btn sm sec" data-act="cover" data-id="${s.id}">Ny person overtar</button>` : ''}
+    ${a ? `<button class="btn sm sec" data-act="delAbs" data-id="${a.id}">Angre fravær</button>` : ''}
+    ${s.status !== 'avlyst' ? `<button class="btn sm sec" data-act="cancelShift" data-id="${s.id}">Avlys</button>` : `<button class="btn sm sec" data-act="reactivate" data-id="${s.id}">Gjenopprett</button>`}
+    <button class="btn sm danger" data-act="delShift" data-id="${s.id}">Slett</button></div>
+    <p class="note">Ved fravær og bytter beholdes den opprinnelige vakten i historikken. Registrerte timer påvirkes ikke av endringer i vaktplanen.</p>` : ''}`;
+}
+function sheetCover(id) {
+  const s = S.upcoming.find(x => x.id === id) || Object.values(S.mc).flat().find(x => x.id === id);
+  return sheetHead('Hvem overtar?') + `<form data-form="cover"><input type="hidden" name="id" value="${id}">${s ? `<div class="card" style="margin-bottom:14px"><b>${fmtDay(s.date)}</b><div class="muted">${plan(s)} · ${ROLE[s.role]} · opprinnelig ${esc(name(s.employee_id))}</div></div>` : ''}
+  ${field('Ansatt', `<select name="emp" required>${empOpts(null, s?.role, 'Velg ansatt')}</select>`)}<button class="btn wide">Registrer</button></form>`;
+}
+function sheetSwapDecide(id) {
+  const r = S.swaps.find(x => x.id === id);
+  return sheetHead('Vaktbytte') + `<form data-form="swapDecide"><input type="hidden" name="id" value="${id}"><div class="card" style="margin-bottom:14px"><b>${esc(name(r.from_employee))}</b><div class="muted">${r.shift ? `${fmtDay(r.shift.date)} · ${plan(r.shift)} · ${ROLE[r.shift.role]}` : ''}</div>${r.message ? `<p class="small" style="margin-top:6px">«${esc(r.message)}»</p>` : ''}</div>
+  ${field('Hvem tar over?', `<select name="emp">${empOpts(r.to_employee, r.shift?.role, 'Velg ansatt')}</select>`)}
+  <div class="btns"><button class="btn" style="flex:1" name="ok" value="1">Godkjenn</button><button class="btn danger" style="flex:1" name="ok" value="0">Avslå</button></div></form>`;
+}
+function sheetEmp(id) {
+  const e = id && S.emps.find(x => x.id === id);
+  return sheetHead(e ? esc(e.full_name) : 'Ny ansatt') + `<form data-form="emp"><input type="hidden" name="id" value="${e?.id || ''}">
+  ${field('Fullt navn', `<input name="name" required minlength="2" maxlength="100" value="${esc(e?.full_name)}">`)}
+  <div class="grid2">${field('Ansattnr', `<input name="nr" inputmode="numeric" pattern="[0-9]{1,10}" required value="${esc(e?.ansattnr)}" ${e ? 'disabled' : ''}>`)}${field('Stilling', `<select name="pos">${roleOpts(e?.position || 'servitor')}</select>`)}</div>
+  ${field('Timelønn (kr)', `<input type="number" name="rate" min="0" step="0.01" inputmode="decimal" value="${e ? S.wages[e.id] ?? '' : ''}" required>`)}
+  ${e ? '' : field('Startpassord (minst 8 tegn)', '<input name="pw" type="text" minlength="8" required autocomplete="off">')}
+  <label class="check" style="border:0"><input type="checkbox" name="admin" ${e?.is_admin ? 'checked' : ''} ${e?.id === S.uid ? 'disabled' : ''}>Administrator­tilgang</label>
+  <div class="err" id="emperr"></div><button class="btn wide">${e ? 'Lagre' : 'Opprett ansatt'}</button></form>
+  ${e ? `<h3 style="margin:20px 0 8px">Tilgang</h3><form data-form="resetpw" class="btns"><input type="hidden" name="id" value="${e.id}"><input name="pw" type="text" minlength="8" required placeholder="Nytt passord" autocomplete="off" style="flex:1"><button class="btn sec">Sett passord</button></form>
+  ${e.id !== S.uid ? `<button class="btn ${e.active ? 'danger' : 'sec'} wide" style="margin-top:10px" data-act="setActive" data-id="${e.id}" data-v="${e.active ? 0 : 1}">${e.active ? 'Deaktiver ansatt' : 'Aktiver ansatt'}</button>` : ''}` : ''}`;
+}
+function sheetRule(id) {
+  const r = id ? S.rules.find(x => x.id === id) : { kind: 'tid', weekdays: [1, 2, 3, 4, 5, 6, 7], active: true, amount: '' };
+  return sheetHead(id ? 'Rediger tillegg' : 'Nytt tillegg') + `<form data-form="rule"><input type="hidden" name="id" value="${id || ''}">
+  ${field('Navn', `<input name="name" required value="${esc(r.name)}" placeholder="F.eks. Kveldstillegg">`)}
+  <div class="grid2">${field('Type', `<select name="kind"><option value="tid" ${r.kind === 'tid' ? 'selected' : ''}>Tidstillegg (kr/t)</option><option value="overtid" ${r.kind === 'overtid' ? 'selected' : ''}>Overtid (%)</option></select>`)}${field('Sats (kr/t eller %)', `<input type="number" name="amount" min="0" step="0.01" required value="${r.amount}">`)}</div>
+  <div class="f"><span class="small muted" style="display:block;margin:0 0 6px 4px">Gjelder dager (tidstillegg)</span><div class="days7">${WD.map((w, i) => `<label>${w}<input type="checkbox" name="wd" value="${i + 1}" ${r.weekdays.includes(i + 1) ? 'checked' : ''}></label>`).join('')}</div></div>
+  <div class="grid2">${field('Fra kl. (tidstillegg)', `<input type="time" name="from" value="${t5(r.from_time) || '00:00'}">`)}${field('Til kl. (00:00 = midnatt)', `<input type="time" name="to" value="${t5(r.to_time) || '00:00'}">`)}</div>
+  <div class="grid2">${field('Overtid over (timer)', `<input type="number" name="thr" min="0" step="0.25" value="${r.threshold_hours ?? ''}">`)}${field('Per', `<select name="period"><option value="dag" ${r.period !== 'uke' ? 'selected' : ''}>Dag</option><option value="uke" ${r.period === 'uke' ? 'selected' : ''}>Uke</option></select>`)}</div>
+  <div class="grid2">${field('Kun rolle', `<select name="role"><option value="">Alle roller</option>${ROLES.map(x => `<option value="${x}" ${r.role === x ? 'selected' : ''}>${ROLE[x]}</option>`).join('')}</select>`)}${field('Kun ansatt', `<select name="emp">${empOpts(r.employee_id, null, 'Alle ansatte')}</select>`)}</div>
+  <label class="check" style="border:0"><input type="checkbox" name="active" ${r.active ? 'checked' : ''}>Aktiv</label>
+  <button class="btn wide">Lagre</button></form>${id ? `<button class="btn danger wide" style="margin-top:8px" data-act="delRule" data-id="${id}">Slett tillegg</button>` : ''}`;
+}
+async function sheetEntryAdmin(id) {
+  const e = Object.values(S.ec).flat().find(x => x.id === id) || await q(sb.from('time_entries').select('*').eq('id', id).single());
+  return sheetHead(esc(name(e.employee_id))) + `<form data-form="entryAdmin"><input type="hidden" name="id" value="${id}">
+  <p class="muted" style="margin-bottom:12px">${fmtDay(e.date)} · ${e.planned_start ? `planlagt ${t5(e.planned_start)}–${t5(e.planned_end)}` : 'uten planlagt vakt'} · ${chip(...TE[e.status])}</p>
+  ${field('Dato', `<input type="date" name="date" value="${e.date}" required>`)}
+  <div class="grid2">${field('Startet', `<input type="time" name="start" value="${hm(new Date(e.clock_in))}" required>`)}${field('Sluttet', `<input type="time" name="end" value="${e.clock_out ? hm(new Date(e.clock_out)) : ''}" required>`)}</div>
+  ${field('Pause (minutter)', `<input type="number" name="break" min="0" max="240" value="${e.break_min}">`)}
+  ${field('Merknad til ansatt', `<input name="note" maxlength="500" value="${esc(e.admin_note)}">`)}
+  <div class="err" id="aerr"></div>
+  <div class="btns"><button class="btn" style="flex:1" name="st" value="godkjent">Godkjenn</button><button class="btn sec" style="flex:1" name="st" value="korrigert">Lagre korrigering</button></div></form>
+  <button class="btn danger wide" style="margin-top:8px" data-act="delEntry" data-id="${id}">Slett registrering</button>`;
+}
+function sheetCopy() {
+  const ws = ymd(weekStart(S.month)), prev = new Date(S.month.getFullYear(), S.month.getMonth() - 1, 1);
+  return sheetHead('Kopier vaktplan') + `<form data-form="copyWeek"><h3 style="margin-bottom:8px">Kopier en uke</h3>
+  <div class="grid2">${field('Fra uken med dato', `<input type="date" name="from" value="${ymd(addDays(parseYmd(ws), -7))}" required>`)}${field('Til uken med dato', `<input type="date" name="to" value="${ws}" required>`)}</div><button class="btn wide sec">Kopier uke</button></form>
+  <form data-form="copyMonth" style="margin-top:22px"><h3 style="margin-bottom:8px">Kopier en hel måned</h3>
+  ${field('Fra måned', `<input type="month" name="from" value="${mkey(prev)}" required>`)}${field(`Til måned`, `<input type="month" name="to" value="${mkey(S.month)}" required>`)}
+  <p class="note" style="margin:-4px 0 12px">Vaktene legges på samme ukedag. Kopien blir upublisert, så du kan justere før du publiserer.</p><button class="btn wide sec">Kopier måned</button></form>`;
+}
+function sheetPassword() {
+  return sheetHead('Bytt passord') + `<form data-form="password">${field('Nytt passord (minst 8 tegn)', '<input type="password" name="pw" minlength="8" required autocomplete="new-password">')}${field('Gjenta', '<input type="password" name="pw2" minlength="8" required autocomplete="new-password">')}<div class="err" id="perr"></div><button class="btn wide">Lagre</button></form>`;
+}
+
+// ---------- handlinger ----------
+async function copyRange(pairs) {
+  // pairs: [[kildedato, måldato], ...]
+  const src = pairs.map(p => p[0]).sort(), dst = pairs.map(p => p[1]).sort();
+  const [from, existing] = await Promise.all([
+    q(sb.from('shifts').select('*').gte('date', src[0]).lte('date', src.at(-1)).eq('kind', 'ordinar').neq('status', 'avlyst')),
+    q(sb.from('shifts').select('id', { count: 'exact' }).gte('date', dst[0]).lte('date', dst.at(-1))),
+  ]);
+  const active = new Set(S.emps.filter(e => e.active).map(e => e.id));
+  const rows = pairs.flatMap(([a, b]) => from.filter(s => s.date === a && (!s.employee_id || active.has(s.employee_id))).map(s => ({
+    employee_id: s.employee_id, date: b, start_time: s.start_time, end_time: s.end_time, role: s.role, break_min: s.break_min, notes: s.notes, published: false })));
+  if (!rows.length) return toast('Fant ingen vakter å kopiere');
+  if (existing.length && !confirm(`Det finnes allerede ${existing.length} vakter i målperioden. Kopiere ${rows.length} vakter i tillegg?`)) return;
+  await q(sb.from('shifts').insert(rows));
+  closeSheet(); toast(`${rows.length} vakter kopiert (upublisert)`); S.mc = {}; await render();
+}
+
+const A = {
+  tab: async d => { S.tab = d.v; if (d.sub) S.planSub = d.sub; if (d.sub === 'bemanning') S.day = today(); scrollTo(0, 0); await render(); },
+  seg: async d => { S[d.k] = d.v; if (S.sheetFn && d.k === 'dayMode' && !$('#sheet').hidden) return renderSheet(); await render(); },
+  mnav: async d => { const m = S[d.k]; S[d.k] = new Date(m.getFullYear(), m.getMonth() + +d.v, 1); await render(); },
+  dnav: async d => { S.day = +d.v ? ymd(addDays(parseYmd(S.day), +d.v)) : today(); await render(); },
+  day: d => openSheet(() => sheetDay(d.d), true),
+  close: closeSheet,
+  notifs: async () => {
+    await openSheet(sheetNotifs, true);
+    if (S.notifs.some(n => !n.read)) { await q(sb.from('notifications').update({ read: true }).eq('user_id', S.uid).eq('read', false)); S.notifs.forEach(n => (n.read = true)); await render(); }
+  },
+  absence: d => openSheet(() => sheetAbsence(d.id)),
+  swap: d => openSheet(() => sheetSwap(d.id)),
+  entry: d => openSheet(() => sheetEntry(d.id, d.shift)),
+  entryAdmin: d => openSheet(() => sheetEntryAdmin(d.id)),
+  editShift: d => openSheet(() => sheetShift(d.id, d.date, d.kind)),
+  cover: d => openSheet(() => sheetCover(d.id)),
+  swapDecide: d => openSheet(() => sheetSwapDecide(d.id)),
+  emp: d => openSheet(() => sheetEmp(d.id)),
+  rule: d => openSheet(() => sheetRule(d.id)),
+  copy: () => openSheet(sheetCopy),
+  password: () => openSheet(sheetPassword),
+  logout: async () => { await sb.auth.signOut(); },
+  enableNotif: async () => {
+    if (!('Notification' in window)) return toast('Legg appen på Hjem-skjermen for å få varsler på iPhone');
+    const p = await Notification.requestPermission(); toast(p === 'granted' ? 'Varsler er slått på' : 'Varsler er ikke tillatt'); await render();
+  },
+  clockIn: async () => {
+    if (openEntry()) return toast('Du er allerede stemplet inn');
+    const t = today(), s = S.myShifts.find(x => x.date === t && live(x) && !S.entries.some(e => e.shift_id === x.id));
+    await q(sb.from('time_entries').insert({ shift_id: s?.id ?? null, date: t, clock_in: new Date().toISOString(), role: s?.role ?? S.me.position, break_min: 0 }));
+    toast(`Stemplet inn ${hm(new Date())}`); await refresh();
+  },
+  clockOut: async () => {
+    const e = openEntry(), s = S.myShifts.find(x => x.id === e.shift_id);
+    openSheet(() => sheetHead('Stemple ut') + `<form data-form="clockOut"><input type="hidden" name="id" value="${e.id}"><p class="muted" style="margin-bottom:14px">Inn ${hm(new Date(e.clock_in))} · ut ${hm(new Date())}</p>${field('Pause (minutter)', `<input type="number" name="break" min="0" max="240" value="${s?.break_min ?? 0}" inputmode="numeric">`)}<button class="btn wide">Stemple ut</button></form>`);
+  },
+  delEntry: async d => { if (!confirm('Slette registreringen?')) return; await q(sb.from('time_entries').delete().eq('id', d.id)); closeSheet(); toast('Slettet'); await refresh(); },
+  absOk: async d => { await q(sb.from('absences').update({ status: 'mottatt' }).eq('id', d.id)); toast('Fraværet er bekreftet'); await refresh(); },
+  adminAbs: async d => {
+    const s = await q(sb.from('shifts').select('*').eq('id', d.id).single());
+    await q(sb.from('absences').insert({ shift_id: s.id, employee_id: s.employee_id, type: d.t, status: 'mottatt' }));
+    toast('Fravær registrert'); closeSheet(); await refresh();
+  },
+  delAbs: async d => { await q(sb.from('absences').delete().eq('id', d.id)); toast('Fraværet er fjernet'); closeSheet(); await refresh(); },
+  cancelShift: async d => { if (!confirm('Avlyse vakten? Den ansatte får beskjed.')) return; await q(sb.from('shifts').update({ status: 'avlyst' }).eq('id', d.id)); closeSheet(); toast('Vakten er avlyst'); await refresh(); },
+  reactivate: async d => { await q(sb.from('shifts').update({ status: 'aktiv' }).eq('id', d.id)); closeSheet(); await refresh(); },
+  delShift: async d => { if (!confirm('Slette vakten permanent? Registrerte timer beholdes. Bruk «Avlys» hvis den skal synes i historikken.')) return; await q(sb.from('shifts').delete().eq('id', d.id)); closeSheet(); toast('Vakten er slettet'); await refresh(); },
+  publish: async () => {
+    if (!confirm(`Publisere vaktplanen for ${fmtMonth(S.month)}? Alle ansatte med vakter får varsel.`)) return;
+    const n = await q(sb.rpc('publish_month', { p_year: S.month.getFullYear(), p_month: S.month.getMonth() + 1 }));
+    toast(`${n} vakter publisert`); await refresh();
+  },
+  approveAll: async () => {
+    const ids = (await adminEntries(S.month)).filter(e => e.status === 'registrert' && done(e)).map(e => e.id);
+    await q(sb.from('time_entries').update({ status: 'godkjent' }).in('id', ids)); toast(`${ids.length} registreringer godkjent`); await refresh();
+  },
+  setActive: async d => {
+    if (d.v === '0' && !confirm('Deaktivere den ansatte? Personen kan ikke lenger logge inn. Historikken beholdes.')) return;
+    await fn({ action: 'set_active', id: d.id, active: d.v === '1' }); closeSheet(); toast(d.v === '1' ? 'Aktivert' : 'Deaktivert'); await refresh();
+  },
+  delRule: async d => { if (!confirm('Slette tillegget?')) return; await q(sb.from('pay_rules').delete().eq('id', d.id)); closeSheet(); await refresh(); },
+};
+async function fn(body) {
+  const { data, error } = await sb.functions.invoke('admin-users', { body });
+  if (error) { let m = error.message; try { m = (await error.context.json()).error || m; } catch {} toast(m); throw new Error(m); }
+  return data;
+}
+const err = (id, m) => { const el = $('#' + id); if (el) el.textContent = m; else toast(m); };
+function interval(date, start, end) { const a = at(date, start); const b = at(date, end); if (b <= a) b.setDate(b.getDate() + 1); return [a.toISOString(), b.toISOString()]; }
+
+const F = {
+  login: async f => {
+    const { error } = await sb.auth.signInWithPassword({ email: authEmail(f.get('nr').trim()), password: f.get('pw') });
+    if (error) err('lerr', 'Feil ansattnr eller passord');
+  },
+  absence: async f => {
+    const ids = f.getAll('shift'); if (!ids.length) return toast('Velg minst én vakt');
+    await q(sb.from('absences').insert(ids.map(id => ({ shift_id: id, employee_id: S.uid, type: f.get('type'), note: f.get('note') || null }))));
+    closeSheet(); toast('Fraværet er meldt. Leder har fått beskjed.'); await refresh();
+  },
+  swap: async f => {
+    await q(sb.from('swap_requests').insert({ shift_id: f.get('shift'), from_employee: S.uid, to_employee: f.get('to') || null, message: f.get('msg') || null }));
+    closeSheet(); toast('Forespørselen er sendt til leder'); await refresh();
+  },
+  entry: async f => {
+    const id = f.get('id'), date = f.get('date'), end = f.get('end');
+    const [ci, co] = end ? interval(date, f.get('start'), end) : [toIso(date, f.get('start')), null];
+    if (co && new Date(co) - new Date(ci) > 16 * 36e5) return err('eerr', 'Vakten kan ikke være lengre enn 16 timer');
+    if (new Date(ci) > new Date(Date.now() + 5 * 6e4)) return err('eerr', 'Starttiden kan ikke være i fremtiden');
+    const row = { date, clock_in: ci, clock_out: co, break_min: +f.get('break') || 0 };
+    if (id) await q(sb.from('time_entries').update(row).eq('id', id));
+    else { const s = S.myShifts.find(x => x.id === f.get('shift')); await q(sb.from('time_entries').insert({ ...row, shift_id: s?.id ?? null, role: s?.role ?? S.me.position })); }
+    closeSheet(); toast('Arbeidstiden er lagret'); await refresh();
+  },
+  clockOut: async f => {
+    await q(sb.from('time_entries').update({ clock_out: new Date().toISOString(), break_min: +f.get('break') || 0 }).eq('id', f.get('id')));
+    closeSheet(); toast(`Stemplet ut ${hm(new Date())}`); await refresh();
+  },
+  shift: async f => {
+    const id = f.get('id');
+    const row = { employee_id: f.get('emp') || null, date: f.get('date'), start_time: f.get('start'), end_time: f.get('end'), role: f.get('role'), break_min: +f.get('break') || 0, notes: f.get('notes') || null };
+    if (id) { await q(sb.from('shifts').update(row).eq('id', id)); toast('Vakten er lagret'); }
+    else {
+      const days = f.getAll('repeat').map(Number); let dates = [row.date];
+      if (days.length) {
+        const d = parseYmd(row.date), end = mrange(d)[1]; dates = [];
+        for (let x = d; ymd(x) <= end; x = addDays(x, 1)) if (days.includes(isoDow(x))) dates.push(ymd(x));
+      }
+      await q(sb.from('shifts').insert(dates.map(date => ({ ...row, date, kind: f.get('kind') || 'ordinar', published: !!f.get('publish') }))));
+      toast(dates.length > 1 ? `${dates.length} vakter lagt til` : 'Vakten er lagt til');
+    }
+    closeSheet(); await refresh();
+  },
+  cover: async f => {
+    if (!f.get('emp')) return toast('Velg en ansatt');
+    await q(sb.rpc('assign_cover', { p_shift: f.get('id'), p_employee: f.get('emp') })); closeSheet(); toast('Registrert. Begge får varsel.'); await refresh();
+  },
+  swapDecide: async (f, sub) => {
+    const ok = sub?.value === '1';
+    if (ok && !f.get('emp')) return toast('Velg hvem som tar over');
+    await q(sb.rpc('decide_swap', { p_id: f.get('id'), p_approve: ok, p_to: f.get('emp') || null })); closeSheet(); toast(ok ? 'Vaktbyttet er godkjent' : 'Forespørselen er avslått'); await refresh();
+  },
+  emp: async f => {
+    const id = f.get('id'), rate = +f.get('rate');
+    if (!id) {
+      try { await fn({ action: 'create', ansattnr: f.get('nr').trim(), full_name: f.get('name').trim(), position: f.get('pos'), hourly_rate: rate, password: f.get('pw'), is_admin: !!f.get('admin') }); }
+      catch (e) { return err('emperr', e.message); }
+      toast('Ansatt opprettet');
+    } else {
+      const upd = { full_name: f.get('name').trim(), position: f.get('pos') };
+      if (id !== S.uid) upd.is_admin = !!f.get('admin');
+      await q(sb.from('employees').update(upd).eq('id', id));
+      await q(sb.from('wages').upsert({ employee_id: id, hourly_rate: rate, updated_at: new Date().toISOString() }));
+      toast('Lagret');
+    }
+    closeSheet(); await refresh();
+  },
+  resetpw: async f => { await fn({ action: 'reset_password', id: f.get('id'), password: f.get('pw') }); toast('Nytt passord er satt'); closeSheet(); },
+  rule: async f => {
+    const row = { name: f.get('name').trim(), kind: f.get('kind'), amount: +f.get('amount'), weekdays: f.getAll('wd').map(Number), from_time: f.get('from') || null, to_time: f.get('to') || null,
+      threshold_hours: f.get('thr') === '' ? null : +f.get('thr'), period: f.get('period'), role: f.get('role') || null, employee_id: f.get('emp') || null, active: !!f.get('active') };
+    if (row.kind === 'overtid' && row.threshold_hours == null) return toast('Overtid trenger en grense i timer');
+    if (row.kind === 'tid' && !row.weekdays.length) return toast('Velg minst én dag');
+    const id = f.get('id');
+    await q(id ? sb.from('pay_rules').update(row).eq('id', id) : sb.from('pay_rules').insert(row)); closeSheet(); toast('Lagret'); await refresh();
+  },
+  entryAdmin: async (f, sub) => {
+    const [ci, co] = interval(f.get('date'), f.get('start'), f.get('end'));
+    await q(sb.from('time_entries').update({ date: f.get('date'), clock_in: ci, clock_out: co, break_min: +f.get('break') || 0, admin_note: f.get('note') || null, status: sub?.value || 'korrigert' }).eq('id', f.get('id')));
+    closeSheet(); toast(sub?.value === 'godkjent' ? 'Godkjent' : 'Korrigert'); await refresh();
+  },
+  copyWeek: async f => {
+    const a = weekStart(parseYmd(f.get('from'))), b = weekStart(parseYmd(f.get('to')));
+    if (ymd(a) === ymd(b)) return toast('Velg to forskjellige uker');
+    await copyRange(Array.from({ length: 7 }, (_, i) => [ymd(addDays(a, i)), ymd(addDays(b, i))]));
+  },
+  copyMonth: async f => {
+    const [sy, sm] = f.get('from').split('-').map(Number), [ty, tm] = f.get('to').split('-').map(Number);
+    const s0 = new Date(sy, sm - 1, 1), t0 = new Date(ty, tm - 1, 1), [sa, sb_] = mrange(s0);
+    if (+s0 === +t0) return toast('Velg to forskjellige måneder');
+    const off = Math.round((t0 - s0) / 6048e5) * 7, pairs = [];
+    for (let x = t0; x.getMonth() === t0.getMonth(); x = addDays(x, 1)) {
+      let src = addDays(x, -off);
+      while (ymd(src) > sb_) src = addDays(src, -7);
+      while (ymd(src) < sa) src = addDays(src, 7);
+      pairs.push([ymd(src), ymd(x)]);
+    }
+    await copyRange(pairs);
+  },
+  password: async f => {
+    if (f.get('pw') !== f.get('pw2')) return err('perr', 'Passordene er ikke like');
+    const { error } = await sb.auth.updateUser({ password: f.get('pw') });
+    if (error) return err('perr', error.message);
+    closeSheet(); toast('Passordet er endret');
+  },
+};
+
+// ---------- hendelser ----------
+let busy = false;
+document.addEventListener('click', async ev => {
+  if (ev.target.id === 'sheet') return closeSheet();
+  const el = ev.target.closest('[data-act]'); if (!el || !A[el.dataset.act]) return;
+  ev.preventDefault();
+  try { await A[el.dataset.act](el.dataset, el); } catch (e) { console.error(e); }
+});
+document.addEventListener('submit', async ev => {
+  const form = ev.target.closest('[data-form]'); if (!form) return;
+  ev.preventDefault(); if (busy) return; busy = true;
+  const btns = form.querySelectorAll('button'); btns.forEach(b => (b.disabled = true));
+  try { await F[form.dataset.form](new FormData(form), ev.submitter); } catch (e) { console.error(e); }
+  finally { busy = false; btns.forEach(b => (b.disabled = false)); }
+});
+document.addEventListener('change', ev => {
+  if (ev.target.dataset.actChange !== 'empRole') return;
+  const e = S.emps.find(x => x.id === ev.target.value), role = ev.target.form.role;
+  if (e && role) role.value = e.position;
+});
+document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && !$('#sheet').hidden) closeSheet(); });
+setInterval(() => { const el = $('#elapsed'), e = S.me && openEntry(); if (el && e) el.textContent = hmin(Math.round((Date.now() - new Date(e.clock_in)) / 60000)); }, 30000);
+
+// Sanntid: alle endringer i databasen (som brukeren har lov å se) laster data på nytt
+let rt, channel;
+function subscribe() {
+  channel?.unsubscribe();
+  channel = sb.channel('db').on('postgres_changes', { event: '*', schema: 'public' }, p => {
+    if (p.table === 'notifications' && p.eventType === 'INSERT' && p.new.user_id === S.uid) {
+      toast(p.new.title);
+      try { if ('Notification' in window && Notification.permission === 'granted' && document.hidden) new Notification(p.new.title, { body: p.new.body, icon: 'icon-180.png' }); } catch {}
+    }
+    clearTimeout(rt); rt = setTimeout(refresh, 400);
+  }).subscribe();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.me) refresh(); });
+
+sb.auth.onAuthStateChange((event, session) => {
+  setTimeout(async () => { // utenfor auth-låsen
+    if (!session) { S.me = null; S.uid = null; channel?.unsubscribe(); closeSheet(); return render(); }
+    if (S.uid === session.user.id && event !== 'SIGNED_IN') return;
+    if (S.uid === session.user.id && S.me) return;
+    S.uid = session.user.id; await loadAll(); if (S.me) subscribe(); await render();
+  });
+});
