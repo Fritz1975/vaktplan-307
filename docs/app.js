@@ -1,5 +1,5 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.1/+esm';
-import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift, itemFromEntry, workedMin, computePay } from './calc.js?v=5';
+import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift, itemFromEntry, workedMin, computePay } from './calc.js?v=6';
 
 // Offentlig nøkkel: all tilgang styres av databasereglene (RLS), ikke av appen
 const sb = createClient('https://mvmoyjxjpuvureatjsrd.supabase.co', 'sb_publishable_Kw_i_51gQMALKVI_YU85gw_1hBEWu2j');
@@ -232,7 +232,7 @@ function vTimer() {
   const todays = S.myShifts.find(s => s.date === t && live(s) && !S.entries.some(e => e.shift_id === s.id));
   const clock = oe
     ? `<div class="card" style="text-align:center"><div class="muted small">Stemplet inn ${hm(new Date(oe.clock_in))}${oe.planned_start ? ` · plan ${t5(oe.planned_start)}–${t5(oe.planned_end)}` : ''}</div><div class="clock" id="elapsed">${hmin(Math.round((now - new Date(oe.clock_in)) / 60000))}</div><button class="btn wide" data-act="clockOut">Stemple ut</button></div>`
-    : `<div class="card" style="text-align:center"><div class="muted small">${todays ? `Dagens vakt ${plan(todays)} · ${ROLE[todays.role]}` : 'Ingen planlagt vakt nå'}</div><div class="clock">${hm(now)}</div><button class="btn wide" data-act="clockIn">${todays ? 'Stemple inn' : 'Stemple inn (ekstra arbeid)'}</button></div>`;
+    : `<div class="card" style="text-align:center"><div class="muted small">${todays ? `Dagens vakt ${plan(todays)} · ${ROLE[todays.role]}` : 'Ingen vakt i dag'}</div><div class="clock">${hm(now)}</div>${todays ? '<button class="btn wide" data-act="clockIn">Stemple inn</button>' : ''}</div>`;
   const ws = weekStart(now), y = now.getFullYear(), [ma, mb] = mrange(now);
   let block;
   if (S.timerSub === 'uke') {
@@ -249,10 +249,10 @@ function vTimer() {
   }
   const hist = S.entries.slice(0, 60).map(e => {
     const w = done(e) ? workedMin(itemFromEntry(e)) : null;
-    return `<button class="row" data-act="entry" data-id="${e.id}"><div class="grow"><b>${fmtDay(e.date, { weekday: 'short', day: 'numeric', month: 'short' })}</b><div class="small muted num">${e.planned_start ? `Plan ${t5(e.planned_start)}–${t5(e.planned_end)} · ` : 'Uten plan · '}Faktisk ${hm(new Date(e.clock_in))}–${e.clock_out ? hm(new Date(e.clock_out)) : 'pågår'}${e.break_min ? ` · pause ${e.break_min} min` : ''}</div>${e.admin_note ? `<div class="small muted">Merknad: ${esc(e.admin_note)}</div>` : ''}</div><div style="text-align:right"><b class="num">${w == null ? '–' : hmin(w)}</b><div>${chip(...TE[e.status])}</div></div></button>`;
+    return `<button class="row" data-act="entry" data-id="${e.id}"><div class="grow"><b>${fmtDay(e.date, { weekday: 'short', day: 'numeric', month: 'short' })}</b><div class="small muted num">${e.auto ? 'Fra vaktplan ' : (e.planned_start ? `Plan ${t5(e.planned_start)}–${t5(e.planned_end)} · ` : '') + 'Faktisk '}${hm(new Date(e.clock_in))}–${e.clock_out ? hm(new Date(e.clock_out)) : 'pågår'}${e.break_min ? ` · pause ${e.break_min} min` : ''}</div>${e.admin_note ? `<div class="small muted">Merknad: ${esc(e.admin_note)}</div>` : ''}</div><div style="text-align:right"><b class="num">${w == null ? '–' : hmin(w)}</b><div>${chip(...TE[e.status])}</div></div></button>`;
   }).join('');
   return `<header class="top"><div><div class="eyebrow">Timeliste</div><h1>Timer</h1></div>${bell()}</header>${clock}
-    <div class="btns" style="margin-top:10px"><button class="btn sec" style="flex:1" data-act="entry">Registrer manuelt</button></div>
+    <p class="note">Fullførte vakter føres automatisk med planlagt tid. Møtte du senere eller gikk tidligere, trykk på vakten i historikken og rett tidene – leder godkjenner.</p>
     <h2>Statistikk</h2>${seg('timerSub', S.timerSub, [['uke', 'Denne uken'], ['maned', 'Denne måneden'], ['ar', 'Hittil i år']])}${block}
     <h2>Historikk</h2><div class="list">${hist || '<div class="empty small">Ingen registreringer ennå</div>'}</div>`;
 }
@@ -347,7 +347,7 @@ async function aTimer() {
   <p class="note">Estimert brutto etter timelønn og lønnsregler.</p>
   <h2>Registreringer</h2>${seg('teFilter', S.teFilter, [['venter', 'Til godkjenning'], ['alle', 'Alle']])}
   ${ready.length ? `<button class="btn wide" style="margin-bottom:10px" data-act="approveAll">Godkjenn alle ${ready.length} fullførte</button>` : ''}
-  <div class="list">${list.map(e => `<button class="row" data-act="entryAdmin" data-id="${e.id}"><div class="grow"><b>${esc(name(e.employee_id))}</b><div class="small muted num">${fmtDay(e.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${e.planned_start ? `plan ${t5(e.planned_start)}–${t5(e.planned_end)} · ` : ''}faktisk ${hm(new Date(e.clock_in))}–${e.clock_out ? hm(new Date(e.clock_out)) : 'pågår'}</div></div><div style="text-align:right"><b class="num">${done(e) ? hmin(workedMin(itemFromEntry(e))) : '–'}</b><div>${chip(...TE[e.status])}</div></div></button>`).join('') || '<div class="empty small">Ingen registreringer</div>'}</div>`;
+  <div class="list">${list.map(e => `<button class="row" data-act="entryAdmin" data-id="${e.id}"><div class="grow"><b>${esc(name(e.employee_id))}</b><div class="small muted num">${fmtDay(e.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${e.planned_start ? `plan ${t5(e.planned_start)}–${t5(e.planned_end)} · ` : ''}${e.auto ? 'fra vaktplan' : 'faktisk'} ${hm(new Date(e.clock_in))}–${e.clock_out ? hm(new Date(e.clock_out)) : 'pågår'}</div></div><div style="text-align:right"><b class="num">${done(e) ? hmin(workedMin(itemFromEntry(e))) : '–'}</b><div>${chip(...TE[e.status])}</div></div></button>`).join('') || '<div class="empty small">Ingen registreringer</div>'}</div>`;
 }
 async function aRules() {
   const desc = r => r.kind === 'tid' ? `${kr(r.amount)}/t · ${r.weekdays.length === 7 ? 'alle dager' : r.weekdays.map(i => WD[i - 1]).join(', ')} · ${t5(r.from_time)}–${t5(r.to_time)}` : `${r.amount} % over ${r.threshold_hours} t per ${r.period}`;
@@ -431,11 +431,11 @@ function sheetEntry(id, shiftId) {
   const lock = e && e.status !== 'registrert';
   const date = e?.date || s?.date || today();
   const start = e ? hm(new Date(e.clock_in)) : t5(s?.start_time) || '', end = e?.clock_out ? hm(new Date(e.clock_out)) : (e ? '' : t5(s?.end_time) || '');
-  const opts = S.myShifts.filter(x => x.date >= ymd(addDays(new Date(), -45)) && x.date <= today() && live(x));
+  const opts = S.myShifts.filter(x => x.date >= ymd(addDays(new Date(), -45)) && x.date <= today() && live(x) && !S.entries.some(y => y.shift_id === x.id));
   return sheetHead(e ? 'Registrering' : 'Registrer arbeidstid') + `<form data-form="entry"><input type="hidden" name="id" value="${e?.id || ''}">
   ${lock ? `<p class="card small" style="margin-bottom:14px">Denne registreringen er ${TE[e.status][0].toLowerCase()} og kan bare endres av administrator.${e.admin_note ? '<br>Merknad: ' + esc(e.admin_note) : ''}</p>` : ''}
   <fieldset ${lock ? 'disabled' : ''} style="border:0;padding:0;margin:0">
-  ${e ? '' : field('Vakt', `<select name="shift"><option value="">Uten planlagt vakt</option>${opts.map(x => `<option value="${x.id}" ${x.id === s?.id ? 'selected' : ''}>${fmtDay(x.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${plan(x)}</option>`).join('')}</select>`)}
+  ${e ? '' : field('Vakt', `<select name="shift" required><option value="">Velg vakt</option>${opts.map(x => `<option value="${x.id}" ${x.id === s?.id ? 'selected' : ''}>${fmtDay(x.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${plan(x)}</option>`).join('')}</select>`)}
   ${field('Dato', `<input type="date" name="date" value="${date}" required>`)}
   <div class="grid2">${field('Startet', `<input type="time" name="start" value="${start}" required>`)}${field('Sluttet', `<input type="time" name="end" value="${end}" ${e && !e.clock_out ? '' : 'required'}>`)}</div>
   ${field('Pause (minutter)', `<input type="number" name="break" min="0" max="240" value="${e?.break_min ?? s?.break_min ?? 0}" inputmode="numeric">`)}
@@ -578,7 +578,8 @@ const A = {
   clockIn: async () => {
     if (openEntry()) return toast('Du er allerede stemplet inn');
     const t = today(), s = S.myShifts.find(x => x.date === t && live(x) && !S.entries.some(e => e.shift_id === x.id));
-    await q(sb.from('time_entries').insert({ shift_id: s?.id ?? null, date: t, clock_in: new Date().toISOString(), role: s?.role ?? S.me.position, break_min: 0 }));
+    if (!s) return toast('Du har ingen vakt å stemple inn på i dag');
+    await q(sb.from('time_entries').insert({ shift_id: s.id, date: t, clock_in: new Date().toISOString(), role: s.role, break_min: 0 }));
     toast(`Stemplet inn ${hm(new Date())}`); await refresh();
   },
   clockOut: async () => {
@@ -640,7 +641,7 @@ const F = {
     if (new Date(ci) > new Date(Date.now() + 5 * 6e4)) return err('eerr', 'Starttiden kan ikke være i fremtiden');
     const row = { date, clock_in: ci, clock_out: co, break_min: +f.get('break') || 0 };
     if (id) await q(sb.from('time_entries').update(row).eq('id', id));
-    else { const s = S.myShifts.find(x => x.id === f.get('shift')); await q(sb.from('time_entries').insert({ ...row, shift_id: s?.id ?? null, role: s?.role ?? S.me.position })); }
+    else { const s = S.myShifts.find(x => x.id === f.get('shift')); if (!s) return err('eerr', 'Velg vakten timene gjelder'); await q(sb.from('time_entries').insert({ ...row, shift_id: s.id, role: s.role })); }
     closeSheet(); toast('Arbeidstiden er lagret'); await refresh();
   },
   clockOut: async f => {
