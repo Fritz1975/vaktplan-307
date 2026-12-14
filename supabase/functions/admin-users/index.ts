@@ -1,4 +1,5 @@
-// Brukeradministrasjon for avdeling 307. Kjører med service-nøkkel på serveren; kun aktive administratorer slipper til.
+// Bruker- og administratoradministrasjon for avdeling 307. Kjører med service-nøkkel på serveren;
+// kun en aktiv administratorprofil (egen Admin-ID-innlogging) slipper til.
 import { createClient } from "npm:@supabase/supabase-js@2.119.1";
 
 const cors = {
@@ -9,9 +10,11 @@ const cors = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
-// Innlogging skjer med ansattnr; dette er den interne e-posten kontoen får (må være lik i app.js)
+// Interne e-poster bak innloggingene (må være lik i app.js). Ansatt og administrator er separate kontoer.
 const authEmail = (nr: string) => `ansatt${nr}@peppes307.invalid`;
+const adminEmail = (adminNr: string) => `${adminNr.toLowerCase()}@admin.peppes307.invalid`;
 const POSITIONS = ["sjafor", "kokk", "servitor"];
+const ADMIN_PW_MIN = 10;
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -20,14 +23,61 @@ Deno.serve(async (req) => {
   const token = (req.headers.get("Authorization") ?? "").replace("Bearer ", "");
   const { data: { user } } = await sb.auth.getUser(token);
   if (!user) return json({ error: "Ikke innlogget" }, 401);
-  const { data: me } = await sb.from("employees").select("is_admin, active").eq("id", user.id).single();
-  if (!me?.is_admin || !me.active) return json({ error: "Kun administrator" }, 403);
+  const { data: me } = await sb.from("admin_profiles").select("id, employee_id, level, active, employee:employees(active)").eq("id", user.id).maybeSingle();
+  // deno-lint-ignore no-explicit-any
+  if (!me?.active || !(me.employee as any)?.active) return json({ error: "Kun administrator" }, 403);
 
   let b: Record<string, unknown>;
   try { b = await req.json(); } catch { return json({ error: "Ugyldig forespørsel" }, 400); }
   const pw = String(b.password ?? "");
+  // Handlinger med service-nøkkel får ingen auth.uid() i databasen, så de loggføres her med riktig utfører
+  const log = (action: string, rowId: string, data: Record<string, unknown> = {}) =>
+    sb.from("audit_log").insert({ table_name: "tilgang", row_id: rowId, action, actor: user.id, new_data: data });
 
-  // Lager innloggingskonto med samme id som ansattraden, så vakter og historikk følger med
+  // ---------- administratorprofiler ----------
+  if (["create_admin", "set_admin_active", "reset_admin_password"].includes(String(b.action))) {
+    if (me.level !== "hoved") return json({ error: "Kun hovedadministrator kan endre administratortilgang" }, 403);
+
+    if (b.action === "create_admin") {
+      const empId = String(b.employee_id ?? "");
+      if (pw.length < ADMIN_PW_MIN) return json({ error: `Administratorpassord må ha minst ${ADMIN_PW_MIN} tegn` }, 400);
+      const { data: emp } = await sb.from("employees").select("id, active, full_name").eq("id", empId).maybeSingle();
+      if (!emp?.active) return json({ error: "Fant ingen aktiv ansatt" }, 404);
+      const { data: has } = await sb.from("admin_profiles").select("admin_nr").eq("employee_id", empId).maybeSingle();
+      if (has) return json({ error: `Personen har allerede Admin-ID ${has.admin_nr}` }, 409);
+      const { data: nr, error: e0 } = await sb.rpc("next_admin_nr");
+      if (e0 || !nr) return json({ error: "Kunne ikke lage Admin-ID" }, 500);
+      const { data: au, error: e1 } = await sb.auth.admin.createUser({ email: adminEmail(nr), password: pw, email_confirm: true });
+      if (e1 || !au.user) return json({ error: e1?.message ?? "Kunne ikke opprette innlogging" }, 400);
+      const { error: e2 } = await sb.from("admin_profiles").insert({ id: au.user.id, employee_id: empId, admin_nr: nr, created_by: user.id });
+      if (e2) { await sb.auth.admin.deleteUser(au.user.id); return json({ error: e2.message }, 400); }
+      await log("ADMIN_OPPRETTET", au.user.id, { admin_nr: nr, employee_id: empId });
+      return json({ admin_nr: nr });
+    }
+
+    const aid = String(b.admin_id ?? "");
+    const { data: adm } = await sb.from("admin_profiles").select("id, admin_nr").eq("id", aid).maybeSingle();
+    if (!adm) return json({ error: "Fant ikke administratorprofilen" }, 404);
+
+    if (b.action === "set_admin_active") {
+      if (aid === user.id) return json({ error: "Du kan ikke deaktivere din egen administratortilgang" }, 400);
+      const active = !!b.active;
+      await sb.from("admin_profiles").update({ active, updated_at: new Date().toISOString() }).eq("id", aid);
+      // Stenger også selve innloggingen; ansattkontoen til personen påvirkes ikke
+      await sb.auth.admin.updateUserById(aid, { ban_duration: active ? "none" : "876000h" });
+      await log(active ? "ADMIN_AKTIVERT" : "ADMIN_DEAKTIVERT", aid, { admin_nr: adm.admin_nr });
+      return json({ ok: true });
+    }
+    if (b.action === "reset_admin_password") {
+      if (pw.length < ADMIN_PW_MIN) return json({ error: `Administratorpassord må ha minst ${ADMIN_PW_MIN} tegn` }, 400);
+      const { error } = await sb.auth.admin.updateUserById(aid, { password: pw });
+      if (error) return json({ error: error.message }, 400);
+      await log("ADMIN_PASSORD_SATT", aid, { admin_nr: adm.admin_nr });
+      return json({ ok: true });
+    }
+  }
+
+  // ---------- ansattkontoer ----------
   const createLogin = async (id: string, nr: string) => {
     if (!/^[0-9]{1,10}$/.test(nr)) return "Ansattnr må være 1–10 siffer";
     if (pw.length < 8) return "Passordet må ha minst 8 tegn";
@@ -49,7 +99,7 @@ Deno.serve(async (req) => {
     if (rate != null && !(rate >= 0)) return json({ error: "Ugyldig timelønn" }, 400);
     if (pw && !nr) return json({ error: "Ansattnr trengs for innlogging" }, 400);
 
-    const { data: emp, error: e1 } = await sb.from("employees").insert({ full_name: name, position, is_admin: !!b.is_admin }).select("id").single();
+    const { data: emp, error: e1 } = await sb.from("employees").insert({ full_name: name, position }).select("id").single();
     if (e1) return json({ error: e1.message }, 400);
     if (rate != null) await sb.from("wages").insert({ employee_id: emp.id, hourly_rate: rate });
     if (pw) {
@@ -59,6 +109,7 @@ Deno.serve(async (req) => {
       const { error } = await sb.from("employees").update({ ansattnr: nr }).eq("id", emp.id);
       if (error) { await sb.from("employees").delete().eq("id", emp.id); return json({ error: "Ansattnr er allerede i bruk" }, 409); }
     }
+    await log("ANSATT_OPPRETTET", emp.id, { full_name: name, ansattnr: nr || null, login: !!pw });
     return json({ id: emp.id });
   }
 
@@ -69,22 +120,27 @@ Deno.serve(async (req) => {
   if (b.action === "grant_login") {
     if (target.has_login) return json({ error: "Den ansatte har allerede innlogging" }, 400);
     const err = await createLogin(id, String(b.ansattnr ?? "").trim());
-    return err ? json({ error: err }, 400) : json({ ok: true });
+    if (err) return json({ error: err }, 400);
+    await log("ANSATT_INNLOGGING_GITT", id);
+    return json({ ok: true });
   }
 
   if (b.action === "reset_password") {
     if (pw.length < 8) return json({ error: "Passordet må ha minst 8 tegn" }, 400);
     if (!target.has_login) return json({ error: "Den ansatte har ikke innlogging ennå" }, 400);
     const { error } = await sb.auth.admin.updateUserById(id, { password: pw });
-    return error ? json({ error: error.message }, 400) : json({ ok: true });
+    if (error) return json({ error: error.message }, 400);
+    await log("ANSATT_PASSORD_SATT", id);
+    return json({ ok: true });
   }
 
   if (b.action === "set_active") {
-    if (id === user.id) return json({ error: "Du kan ikke deaktivere deg selv" }, 400);
+    if (id === me.employee_id) return json({ error: "Du kan ikke deaktivere din egen ansattkonto herfra" }, 400);
     const active = !!b.active;
     await sb.from("employees").update({ active }).eq("id", id);
     // Deaktiverte kontoer stenges også i innloggingen, ikke bare i databasen
     if (target.has_login) await sb.auth.admin.updateUserById(id, { ban_duration: active ? "none" : "876000h" });
+    await log(active ? "ANSATT_AKTIVERT" : "ANSATT_DEAKTIVERT", id);
     return json({ ok: true });
   }
 

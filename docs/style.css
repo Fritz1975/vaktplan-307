@@ -139,3 +139,21 @@ tr.sum td{border-top:1px solid var(--line);font-weight:600}
 .pay td:first-child{white-space:normal}
 td.c,th.c{text-align:center}.payhead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}.payhead h2{margin:0}.payhead .seg{margin:0;flex:0 0 auto}.payhead .seg button{flex:0 0 auto;min-height:32px;font-size:13px}
 #sheet .card,#sheet .list,#sheet input,#sheet select,#sheet textarea{background:var(--sheetcard)}
+/* ---------- Peppes 307 Admin: samme identitet, mer kompakt og funksjonsorientert ---------- */
+html[data-app=admin]{--bg:light-dark(#eef0f3,#0b0d10);--card:light-dark(#fff,#161a20);--card2:light-dark(#e6e9ee,#232a33);--raised:light-dark(#fff,#2f3843);--sheetbg:light-dark(#eef0f3,#12161b);--sheetcard:light-dark(#fff,#1f252d);--r:14px;--slate:light-dark(#1b2430,#e7ecf2)}
+html[data-app=admin] main{max-width:1100px}
+html[data-app=admin] nav.tabs div{max-width:1100px}
+html[data-app=admin] nav.tabs button{font-size:10.5px}
+html[data-app=admin] nav.tabs button svg{width:23px;height:23px}
+html[data-app=admin] h1{font-size:28px}
+html[data-app=admin] h2{font-size:17px}
+html[data-app=admin] .row{padding:10px 0}
+.admtag{display:inline-block;background:#1b2430;color:#fff;border-radius:6px;padding:2px 7px;font-size:11px;font-weight:700;letter-spacing:.04em;font-variant-numeric:tabular-nums;flex:none}
+@media(prefers-color-scheme:dark){.admtag{background:#2f3843}}
+html[data-app=admin] .top{align-items:flex-start}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.tile{text-align:left;border:0;color:inherit;font:inherit;cursor:pointer;width:100%}
+div.tile{cursor:default}
+button.tile:active{transform:scale(.98)}
+.logo.adm{background:#1b2430;font-size:18px;letter-spacing:.06em;box-shadow:inset 0 4px 0 #c8102e}
+@media(min-width:900px){html[data-app=admin] main{padding-left:24px;padding-right:24px}}

@@ -23,9 +23,22 @@ Internapp for vaktplan, bemanning, timeliste og lønn – Peppes Pizza Lillestr�
 
 Ansatte kan ikke godkjenne egne timer, endre godkjente timer, føre timer på andres vakter eller endre egen lønn/tilgang – håndhevet med RLS og triggere i databasen.
 
+## To apper, én database
+
+| App | Adresse | Innlogging |
+|---|---|---|
+| **Peppes 307** (ansatte) | `/` | Ansattnr + passord |
+| **Peppes 307 Admin** | `/admin/` | Admin-ID (`ADM-307-001` …) + eget passord (minst 10 tegn) |
+
+Begge bruker samme kode (`docs/app.js`, modus styres av `<html data-app="admin">`) og samme Supabase-database, med sanntidsoppdatering mellom dem. Øktene lagres separat, så samme person kan være innlogget i begge på samme telefon.
+
+**Administratoridentiteter** (`admin_profiles`): egen innloggingskonto per administrator, koblet til personens ansattrad. `is_admin()` er sann bare for en aktiv administratorprofil – en ansattinnlogging gir aldri adminrettigheter, og ingen kan skrive til `admin_profiles` via API-et. Profiler opprettes/deaktiveres/får nytt passord kun via edge-funksjonen `admin-users` av en aktiv hovedadministrator; Admin-ID lages automatisk (`next_admin_nr()`). Deaktivering stenger admininnloggingen uten å røre ansattkontoen. Alle endringer loggføres i `audit_log` med utfører (Admin-ID vises i endringsloggen). Feltet `level` (hoved / vaktplan / lønn) er forberedt for flere administratornivåer; i dag har alle full tilgang, og bare hovedadministrator kan styre administratortilgang.
+
+**Ekstravakter** (`availability`): ansatte melder seg tilgjengelige for dager eller ledige vakter; administrator får varsel og ser dem i Bemanning og når en erstatter velges.
+
 ## Ansatte og innlogging
 
-Ansatte kan legges inn uten innlogging (bare navn og stilling), slik at de kan stå på vaktplanen. Under Admin → Ansatte → «Gi innlogging» settes ansattnr og startpassord; vakter og historikk følger med.
+Ansatte kan legges inn uten innlogging (bare navn og stilling), slik at de kan stå på vaktplanen. I Peppes 307 Admin → Ansatte → «Gi innlogging» settes ansattnr og startpassord; vakter og historikk følger med.
 
 Selvregistrering bør slås av i Supabase: Authentication → Sign In / Providers → «Allow new users to sign up». Kontoer lages bare av admin, og selvregistrerte kontoer ser uansett ingen data.
 
