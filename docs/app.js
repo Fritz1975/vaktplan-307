@@ -1,5 +1,5 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.1/+esm';
-import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift as _itemS, itemFromEntry as _itemE, workedMin, computePay } from './calc.js?v=17';
+import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift as _itemS, itemFromEntry as _itemE, workedMin, computePay } from './calc.js?v=18';
 
 // Offentlig nøkkel: all tilgang styres av databasereglene (RLS), ikke av appen
 // Samme kode og database, to apper: ansattappen (/) og administratorappen (/admin/, <html data-app="admin">)
@@ -625,7 +625,10 @@ async function sheetShift(id, date, kind = 'ordinar') {
   return sheetHead(s ? 'Rediger vakt' : kind === 'ekstra' ? 'Ekstra person' : 'Ny vakt') + `<form data-form="shift"><input type="hidden" name="id" value="${s?.id || ''}"><input type="hidden" name="kind" value="${s?.kind || kind}">
   ${s && !s.published ? '<p class="chip amber" style="margin-bottom:12px">Ikke publisert</p>' : ''}
   ${s && s.status !== 'aktiv' ? `<p class="card small" style="margin-bottom:12px">${status(s, S.upcoming.concat(S.mc[mkey(parseYmd(s.date))] || []))[0]}${a ? ' · meldt ' + new Date(a.created_at).toLocaleString('nb-NO', { dateStyle: 'short', timeStyle: 'short' }) + (a.note ? ' · «' + esc(a.note) + '»' : '') : ''}</p>` : ''}
-  ${await (async () => { const codes = await shiftCodes(), cur = s?.notes?.match(/^Kode (\S+)/)?.[1] || ''; return field('Vaktkode (fyller inn tid og rolle)', `<input name="code" list="codelist" value="${esc(cur)}" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="F.eks. K3" data-act-input="code"><datalist id="codelist">${Object.entries(codes).sort().map(([c, x]) => `<option value="${esc(c)}">${x.start}–${x.end} · ${ROLE[x.role]}</option>`).join('')}</datalist>`); })()}
+  ${await (async () => { const codes = await shiftCodes(), cur = s?.notes?.match(/^Kode (\S+)/)?.[1] || ''; const byRole = ROLES.map(r => [r, Object.entries(codes).filter(([, x]) => x.role === r).sort((a, b) => a[1].start.localeCompare(b[1].start) || a[0].localeCompare(b[0], 'nb', { numeric: true }))]).filter(([, xs]) => xs.length);
+    return `<div class="f"><span class="small muted" style="display:block;margin:0 0 6px 4px">Vaktkode – trykk for å fylle inn tid og rolle</span>
+    <div class="codes">${byRole.map(([r, xs]) => `<div class="codes-h"><span class="dot ${r}"></span>${ROLE[r]}</div><div class="codes-g">${xs.map(([c, x]) => `<button type="button" class="code" data-act="pickCode" data-c="${esc(c)}" aria-pressed="${c === cur.toUpperCase()}"><b>${esc(c)}</b><span>${x.start}–${x.end}</span></button>`).join('')}</div>`).join('')}</div>
+    <input name="code" value="${esc(cur)}" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="Eller skriv en ny kode" data-act-input="code" style="margin-top:8px"></div>`; })()}
   ${field('Ansatt', `<select name="emp" data-act-change="empRole">${empOpts(s?.employee_id, s?.role, 'Ubesatt', new Set(), wishersOn(d))}</select>`)}
   ${s?.employee_id && wishersOn(d).has(s.employee_id) ? `<p class="chip amber" style="margin:-4px 0 12px">✱ ${esc(firstName(name(s.employee_id)))} har ønsket fri denne dagen</p>` : ''}
   <div class="grid2">${field('Dato', `<input type="date" name="date" value="${d}" required>`)}${field('Rolle', `<select name="role">${roleOpts(s?.role || 'servitor')}</select>`)}</div>
@@ -746,6 +749,9 @@ const A = {
   adminActive: async d => {
     if (d.v === '0' && !confirm('Deaktivere administratortilgangen? Personens ansattkonto beholdes.')) return;
     await fn({ action: 'set_admin_active', admin_id: d.id, active: d.v === '1' }); closeSheet(); toast(d.v === '1' ? 'Administratortilgang aktivert' : 'Administratortilgang deaktivert'); await refresh();
+  },
+  pickCode: (d, btn) => {
+    const f = btn.closest('form'); f.code.value = d.c; f.code.dispatchEvent(new Event('input', { bubbles: true }));
   },
   wish: async d => {
     const w = S.wishes.find(x => x.date === d.d);
@@ -981,6 +987,7 @@ document.addEventListener('input', ev => {
   if (ev.target.dataset.actInput !== 'code' || !S.codes) return;
   const x = S.codes[ev.target.value.trim().toUpperCase()], f = ev.target.form;
   if (x) { f.start.value = x.start; f.end.value = x.end; f.role.value = x.role; }
+  f.querySelectorAll('.code').forEach(b => b.setAttribute('aria-pressed', b.dataset.c === ev.target.value.trim().toUpperCase()));
 });
 document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && !$('#sheet').hidden) closeSheet(); });
 setInterval(() => { const el = $('#elapsed'), e = S.me && openEntry(); if (el && e) el.textContent = hmin(Math.round((Date.now() - new Date(e.clock_in)) / 60000)); }, 30000);
