@@ -137,3 +137,4 @@ td.r,th.r{text-align:right}
 tr.sum td{border-top:1px solid var(--line);font-weight:600}
 .pay td,.pay th{padding-left:6px;padding-right:0;font-size:13px}.pay td:first-child,.pay th:first-child{padding-left:0}.pay td .small{font-size:11px}.pay.card{padding-left:12px;padding-right:12px}
 .pay td:first-child{white-space:normal}
+td.c,th.c{text-align:center}.payhead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}.payhead h2{margin:0}.payhead .seg{margin:0;flex:0 0 auto}.payhead .seg button{flex:0 0 auto;min-height:32px;font-size:13px}

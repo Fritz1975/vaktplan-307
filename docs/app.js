@@ -1,5 +1,5 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.1/+esm';
-import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift, itemFromEntry, workedMin, computePay } from './calc.js?v=9';
+import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift, itemFromEntry, workedMin, computePay } from './calc.js?v=10';
 
 // Offentlig nøkkel: all tilgang styres av databasereglene (RLS), ikke av appen
 const sb = createClient('https://mvmoyjxjpuvureatjsrd.supabase.co', 'sb_publishable_Kw_i_51gQMALKVI_YU85gw_1hBEWu2j');
@@ -14,7 +14,7 @@ const WD = ['Man', 'Tir', 'Ons', 'Tor', 'Fre', 'Lør', 'Søn'];
 const TABLES = { shifts: 'Vakt', time_entries: 'Timer', absences: 'Fravær', swap_requests: 'Vaktbytte', employees: 'Ansatt', wages: 'Timelønn', pay_rules: 'Lønnsregel' };
 
 const S = {
-  tab: 'hjem', planSub: 'min', timerSub: 'uke', adminSub: 'oversikt', dayMode: 'oppdatert', teFilter: 'venter',
+  tab: 'hjem', planSub: 'min', timerSub: 'uke', adminSub: 'oversikt', dayMode: 'oppdatert', teFilter: 'venter', payView: 'idag',
   month: new Date(new Date().getFullYear(), new Date().getMonth(), 1), pmonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
   day: ymd(new Date()), mc: {}, ec: {}, emps: [], entries: [], myShifts: [], rules: [], notifs: [], abs: [], swaps: [],
 };
@@ -337,21 +337,23 @@ async function aEmps() {
 async function aTimer() {
   const es = await adminEntries(S.month), sh = (await monthShifts(S.month)).filter(s => s.published && live(s));
   const stat = e => {
-    const mine = es.filter(x => x.employee_id === e.id && done(x)), r = S.wages[e.id], pay = xs => computePay(xs.map(itemFromEntry), r, S.rules, e.id);
-    return { e, plan: sh.filter(s => s.employee_id === e.id).reduce((m, s) => m + workedMin(itemFromShift(s)), 0), all: pay(mine), ok: pay(mine.filter(x => x.status !== 'registrert')) };
+    const mine = es.filter(x => x.employee_id === e.id && done(x)), r = S.wages[e.id], pay = xs => computePay(xs, r, S.rules, e.id);
+    // Hele måneden = det som er ført + resten av de planlagte vaktene
+    const rest = S.payView === 'mnd' ? sh.filter(s => s.employee_id === e.id && !es.some(x => x.shift_id === s.id)).map(itemFromShift) : [];
+    return { e, all: pay([...mine.map(itemFromEntry), ...rest]), ok: pay(mine.filter(x => x.status !== 'registrert').map(itemFromEntry)) };
   };
-  const line = (n, x, cls = '') => `<tr class="${cls}"><td>${n}</td><td class="r num">${hrs(x.all.minutes)}<div class="small muted">av ${hrs(x.plan)}</div></td><td class="r num">${kr(x.all.total)}</td><td class="r num">${hrs(x.ok.minutes)}<div class="small muted">${kr(x.ok.total)}</div></td></tr>`;
+  const line = (n, x, cls = '') => `<tr class="${cls}"><td>${n}</td><td class="c num">${hrs(x.all.minutes)}</td><td class="c num">${kr(x.all.total)}</td><td class="c num">${hrs(x.ok.minutes)}<div class="small muted">${kr(x.ok.total)}</div></td></tr>`;
   const groups = ['kokk', 'servitor', 'sjafor'].map(role => {
     const xs = S.emps.filter(e => e.position === role && (e.active || es.some(x => x.employee_id === e.id)))
-      .sort((a, b) => a.full_name.localeCompare(b.full_name, 'nb')).map(stat).filter(x => x.plan || x.all.minutes);
+      .sort((a, b) => a.full_name.localeCompare(b.full_name, 'nb')).map(stat).filter(x => x.all.minutes || sh.some(s => s.employee_id === x.e.id));
     if (!xs.length) return '';
-    const sum = k => xs.reduce((m, x) => m + x[k], 0), tot = { plan: sum('plan'), all: { minutes: xs.reduce((m, x) => m + x.all.minutes, 0), total: xs.reduce((m, x) => m + x.all.total, 0) }, ok: { minutes: xs.reduce((m, x) => m + x.ok.minutes, 0), total: xs.reduce((m, x) => m + x.ok.total, 0) } };
-    return `<h3 class="role-h"><span class="dot ${role}"></span>${ROLE_PL[role]}</h3><div class="card scroll pay"><table><thead><tr><th>Ansatt</th><th class="r">Timer</th><th class="r">Lønn</th><th class="r">Godkjent</th></tr></thead><tbody>${xs.map(x => line(esc(x.e.full_name), x)).join('')}${line('<b>Sum</b>', tot, 'sum')}</tbody></table></div>`;
+    const tot = { all: { minutes: xs.reduce((m, x) => m + x.all.minutes, 0), total: xs.reduce((m, x) => m + x.all.total, 0) }, ok: { minutes: xs.reduce((m, x) => m + x.ok.minutes, 0), total: xs.reduce((m, x) => m + x.ok.total, 0) } };
+    return `<h3 class="role-h"><span class="dot ${role}"></span>${ROLE_PL[role]}</h3><div class="card scroll pay"><table><thead><tr><th>Ansatt</th><th class="c">Timer</th><th class="c">Lønn</th><th class="c">Godkjent</th></tr></thead><tbody>${xs.map(x => line(esc(x.e.full_name), x)).join('')}${line('<b>Sum</b>', tot, 'sum')}</tbody></table></div>`;
   }).join('');
   const list = es.filter(e => S.teFilter === 'alle' || e.status === 'registrert').sort((a, b) => b.clock_in.localeCompare(a.clock_in));
   const ready = list.filter(e => e.status === 'registrert' && done(e));
-  return mnav('month', S.month) + `<h2 style="margin-top:0">Lønnsgrunnlag</h2>${groups || '<div class="empty small">Ingen ansatte</div>'}
-  <p class="note">Timer: jobbet hittil av planlagt for hele måneden (vakter føres automatisk når de er over). Lønn: estimert brutto for jobbede timer etter timelønn og tillegg. Godkjent: timer og lønn du har godkjent.</p>
+  return mnav('month', S.month) + `<div class="payhead"><h2>Lønnsgrunnlag</h2>${seg('payView', S.payView, [['idag', 'Per i dag'], ['mnd', 'Hele mnd']])}</div>${groups || '<div class="empty small">Ingen ansatte</div>'}
+  <p class="note">${S.payView === 'mnd' ? 'Hele mnd: jobbede timer pluss resten av de planlagte vaktene i måneden.' : 'Per i dag: timer jobbet hittil i måneden.'} Lønn er estimert brutto etter timelønn og tillegg. Godkjent viser timer og lønn du har godkjent.</p>
   <h2>Registreringer</h2>${seg('teFilter', S.teFilter, [['venter', 'Til godkjenning'], ['alle', 'Alle']])}
   ${ready.length ? `<button class="btn wide" style="margin-bottom:10px" data-act="approveAll">Godkjenn alle ${ready.length} fullførte</button>` : ''}
   <div class="list">${list.map(e => `<button class="row" data-act="entryAdmin" data-id="${e.id}"><div class="grow"><b>${esc(name(e.employee_id))}</b><div class="small muted num">${fmtDay(e.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${e.planned_start ? `plan ${t5(e.planned_start)}–${t5(e.planned_end)} · ` : ''}${e.auto ? 'fra vaktplan' : 'faktisk'} ${hm(new Date(e.clock_in))}–${e.clock_out ? hm(new Date(e.clock_out)) : 'pågår'}</div></div><div style="text-align:right"><b class="num">${done(e) ? hmin(workedMin(itemFromEntry(e))) : '–'}</b><div>${chip(...TE[e.status])}</div></div></button>`).join('') || '<div class="empty small">Ingen registreringer</div>'}</div>`;
