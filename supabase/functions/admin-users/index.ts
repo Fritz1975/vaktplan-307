@@ -23,9 +23,9 @@ Deno.serve(async (req) => {
   const token = (req.headers.get("Authorization") ?? "").replace("Bearer ", "");
   const { data: { user } } = await sb.auth.getUser(token);
   if (!user) return json({ error: "Ikke innlogget" }, 401);
-  const { data: me } = await sb.from("admin_profiles").select("id, employee_id, level, active, employee:employees(active)").eq("id", user.id).maybeSingle();
+  const { data: me } = await sb.from("admin_profiles").select("id, employee_id, level, active, must_change_pw, employee:employees(active)").eq("id", user.id).maybeSingle();
   // deno-lint-ignore no-explicit-any
-  if (!me?.active || !(me.employee as any)?.active) return json({ error: "Kun administrator" }, 403);
+  if (!me?.active || me.must_change_pw || !(me.employee as any)?.active) return json({ error: "Kun administrator" }, 403);
 
   let b: Record<string, unknown>;
   try { b = await req.json(); } catch { return json({ error: "Ugyldig forespørsel" }, 400); }
@@ -49,7 +49,7 @@ Deno.serve(async (req) => {
       if (e0 || !nr) return json({ error: "Kunne ikke lage Admin-ID" }, 500);
       const { data: au, error: e1 } = await sb.auth.admin.createUser({ email: adminEmail(nr), password: pw, email_confirm: true });
       if (e1 || !au.user) return json({ error: e1?.message ?? "Kunne ikke opprette innlogging" }, 400);
-      const { error: e2 } = await sb.from("admin_profiles").insert({ id: au.user.id, employee_id: empId, admin_nr: nr, created_by: user.id });
+      const { error: e2 } = await sb.from("admin_profiles").insert({ id: au.user.id, employee_id: empId, admin_nr: nr, created_by: user.id, must_change_pw: true });
       if (e2) { await sb.auth.admin.deleteUser(au.user.id); return json({ error: e2.message }, 400); }
       await log("ADMIN_OPPRETTET", au.user.id, { admin_nr: nr, employee_id: empId });
       return json({ admin_nr: nr });
@@ -72,6 +72,7 @@ Deno.serve(async (req) => {
       if (pw.length < ADMIN_PW_MIN) return json({ error: `Administratorpassord må ha minst ${ADMIN_PW_MIN} tegn` }, 400);
       const { error } = await sb.auth.admin.updateUserById(aid, { password: pw });
       if (error) return json({ error: error.message }, 400);
+      if (aid !== user.id) await sb.from("admin_profiles").update({ must_change_pw: true }).eq("id", aid);
       await log("ADMIN_PASSORD_SATT", aid, { admin_nr: adm.admin_nr });
       return json({ ok: true });
     }
@@ -85,7 +86,7 @@ Deno.serve(async (req) => {
     if (taken) return "Ansattnr er allerede i bruk";
     const { error } = await sb.auth.admin.createUser({ id, email: authEmail(nr), password: pw, email_confirm: true });
     if (error) return error.message;
-    await sb.from("employees").update({ ansattnr: nr, has_login: true }).eq("id", id);
+    await sb.from("employees").update({ ansattnr: nr, has_login: true, must_change_pw: true }).eq("id", id);
     return null;
   };
 
@@ -130,6 +131,7 @@ Deno.serve(async (req) => {
     if (!target.has_login) return json({ error: "Den ansatte har ikke innlogging ennå" }, 400);
     const { error } = await sb.auth.admin.updateUserById(id, { password: pw });
     if (error) return json({ error: error.message }, 400);
+    await sb.from("employees").update({ must_change_pw: true }).eq("id", id);
     await log("ANSATT_PASSORD_SATT", id);
     return json({ ok: true });
   }

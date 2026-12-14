@@ -34,6 +34,10 @@ Begge bruker samme kode (`docs/app.js`, modus styres av `<html data-app="admin">
 
 **Administratoridentiteter** (`admin_profiles`): egen innloggingskonto per administrator, koblet til personens ansattrad. `is_admin()` er sann bare for en aktiv administratorprofil – en ansattinnlogging gir aldri adminrettigheter, og ingen kan skrive til `admin_profiles` via API-et. Profiler opprettes/deaktiveres/får nytt passord kun via edge-funksjonen `admin-users` av en aktiv hovedadministrator; Admin-ID lages automatisk (`next_admin_nr()`). Deaktivering stenger admininnloggingen uten å røre ansattkontoen. Alle endringer loggføres i `audit_log` med utfører (Admin-ID vises i endringsloggen). Feltet `level` (hoved / vaktplan / lønn) er forberedt for flere administratornivåer; i dag har alle full tilgang, og bare hovedadministrator kan styre administratortilgang.
 
+**Push-varsler** (`push_subscriptions`, `sw.js`, edge-funksjon `send-push`): hvert varsel i appen (vaktbytte, sykdom, ny vakt, tillegg …) sendes også som push til låst skjerm. Krever at appen er lagt på Hjem-skjermen (iOS 16.4+) og at varsler er slått på under Profil. Kl. 09 hver dag får alle som har vakt «Du har vakt i dag» (cron `vaktpaaminnelse`). VAPID-nøklene ligger i tabellen `app_secrets`, som bare service-nøkkelen kan lese.
+
+**Passordbytte ved første innlogging** (`must_change_pw`): når administrator setter eller tilbakestiller et passord, må personen velge sitt eget før de får tilgang til data. Dette håndheves i databasen (`is_staff()` / `is_admin()`), ikke bare i appen.
+
 **Tillegg per vakt** (`shift_addons`): det finnes ingen faste kvelds- eller helgetillegg. Administrator legger tillegg (kr per time, fast beløp eller % av timelønn) på enkeltvakter, f.eks. 1. januar og 17. mai – eventuelt på alle vakter samme dag. Kun den ansatte selv og admin ser dem, og de følger med hvis noen overtar vakten.
 
 **Ekstravakter** (`availability`): ansatte melder seg tilgjengelige for dager eller ledige vakter; administrator får varsel og ser dem i Bemanning og når en erstatter velges.

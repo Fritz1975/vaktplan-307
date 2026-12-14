@@ -1,5 +1,5 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.1/+esm';
-import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift as _itemS, itemFromEntry as _itemE, workedMin, computePay } from './calc.js?v=15';
+import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift as _itemS, itemFromEntry as _itemE, workedMin, computePay } from './calc.js?v=16';
 
 // Offentlig nøkkel: all tilgang styres av databasereglene (RLS), ikke av appen
 // Samme kode og database, to apper: ansattappen (/) og administratorappen (/admin/, <html data-app="admin">)
@@ -96,6 +96,27 @@ async function adminEntries(d) {
 }
 
 const in31 = () => ymd(addDays(new Date(), 31));
+// ---------- push-varsler (Web Push; på iPhone kun når appen er lagt på Hjem-skjermen) ----------
+const VAPID = 'BIF_tpULXvODtn7EA4mBa3CeIUhS9t3TvCxmCBJSZgHOtPlLNvWDT8cKnnOnvHVkd8xdAqSCXqYjkBmjQ088Xf4';
+const SW_URL = new URL(ADMIN ? '../sw.js' : './sw.js', location.href);
+const pushOk = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+async function pushSub(ask, retry = true) {
+  if (!pushOk() || !S.uid) return false;
+  if (ask && Notification.permission === 'default') await Notification.requestPermission();
+  if (Notification.permission !== 'granted') return false;
+  const reg = await navigator.serviceWorker.register(SW_URL, { scope: new URL('./', SW_URL).href }); await navigator.serviceWorker.ready;
+  const key = Uint8Array.from(atob(VAPID.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  const j = sub.toJSON();
+  // samme enhet kan ha vært brukt av en annen konto: fjern egen gammel rad og lagre på nytt
+  await sb.from('push_subscriptions').delete().eq('endpoint', j.endpoint);
+  const { error } = await sb.from('push_subscriptions').insert({ app: ADMIN ? 'admin' : 'ansatt', endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth });
+  if (error) { await sub.unsubscribe(); return retry ? pushSub(false, false) : false; }
+  return true;
+}
+async function pushOff() {
+  try { const sub = await (await navigator.serviceWorker?.getRegistration(SW_URL))?.pushManager.getSubscription(); if (sub) { await sb.from('push_subscriptions').delete().eq('endpoint', sub.endpoint); await sub.unsubscribe(); } } catch { }
+}
 async function loadAll() { return ADMIN ? loadAdmin() : loadEmployee(); }
 async function loadEmployee() {
   const uid = S.uid, y = new Date().getFullYear();
@@ -112,6 +133,8 @@ async function loadEmployee() {
     sb.from('shifts').select('*').gte('date', today()).lte('date', in31()).order('date').order('start_time'),
     sb.from('availability').select('*').eq('employee_id', uid).gte('date', today()).order('date'),
   ]);
+  if (me.data?.active && me.data.must_change_pw) { S.me = me.data; S.mustPw = true; return; }
+  S.mustPw = false;
   if (!me.data || !me.data.active) {
     // En administratorinnlogging gir ikke tilgang til ansattappen
     const adm = !me.data && (await sb.from('admin_profiles').select('id').eq('id', uid).maybeSingle()).data;
@@ -124,6 +147,8 @@ async function loadEmployee() {
 async function loadAdmin() {
   const uid = S.uid;
   const prof = await sb.from('admin_profiles').select('*, employee:employees(*)').eq('id', uid).maybeSingle();
+  if (prof.data?.active && prof.data.must_change_pw) { S.me = { ...prof.data, full_name: prof.data.admin_nr }; S.mustPw = true; return; }
+  S.mustPw = false;
   if (!prof.data?.active || !prof.data.employee?.active) {
     await sb.auth.signOut(); S.me = null;
     toast(prof.data ? 'Administratortilgangen din er deaktivert.' : 'Dette er ikke en administratorkonto. Bruk ansattappen Peppes 307.'); return;
@@ -340,7 +365,7 @@ function vProfil() {
   <h2>Historikk ${y}</h2><div class="list">${months.map(([d, p]) => `<div class="row"><div class="grow"><b>${fmtMonth(d)}</b><div class="small muted">${hrs(p.minutes)} timer</div></div><b class="num">${kr(p.total)}</b></div>`).join('')}</div>
   <h2>Konto</h2><div class="list">
     <button class="row" data-act="notifs"><div class="grow">Varsler</div><span class="muted">›</span></button>
-    <button class="row" data-act="enableNotif"><div class="grow">Varsler på denne enheten</div><span class="muted small">${'Notification' in window ? ({ granted: 'På', denied: 'Blokkert' }[Notification.permission] || 'Slå på') : 'Ikke støttet'}</span></button>
+    <button class="row" data-act="enableNotif"><div class="grow">Varsler på denne enheten</div><span class="muted small">${pushOk() ? ({ granted: 'På', denied: 'Blokkert' }[Notification.permission] || 'Slå på') : 'Legg på Hjem-skjermen'}</span></button>
     <button class="row" data-act="password"><div class="grow">Bytt passord</div><span class="muted">›</span></button>
     <button class="row" data-act="logout"><div class="grow" style="color:var(--red)">Logg ut</div></button>
   </div>`;
@@ -412,7 +437,7 @@ function aAccount() {
   <p class="note">Vaktene og lønnen din som ansatt ser du i ansattappen Peppes 307, med ansattnummeret ditt.</p>
   <h2>Konto</h2><div class="list">
     <button class="row" data-act="notifs"><div class="grow">Varsler</div><span class="muted">›</span></button>
-    <button class="row" data-act="enableNotif"><div class="grow">Varsler på denne enheten</div><span class="muted small">${'Notification' in window ? ({ granted: 'På', denied: 'Blokkert' }[Notification.permission] || 'Slå på') : 'Ikke støttet'}</span></button>
+    <button class="row" data-act="enableNotif"><div class="grow">Varsler på denne enheten</div><span class="muted small">${pushOk() ? ({ granted: 'På', denied: 'Blokkert' }[Notification.permission] || 'Slå på') : 'Legg på Hjem-skjermen'}</span></button>
     <button class="row" data-act="password"><div class="grow">Bytt administratorpassord</div><span class="muted">›</span></button>
     <button class="row" data-act="logout"><div class="grow" style="color:var(--red)">Logg ut av admin</div></button></div>`;
 }
@@ -470,6 +495,7 @@ async function aLog() {
 
 // ---------- rendering ----------
 async function render() {
+  if (S.me && S.mustPw) return renderMustPw();
   const app = $('#app');
   if (!S.me) return renderLogin();
   const tabs = ADMIN
@@ -480,6 +506,14 @@ async function render() {
   try { body = await (views[S.tab] || Object.values(views)[0])(); }
   catch (e) { console.error(e); body = `<div class="empty">Noe gikk galt: ${esc(e.message)}</div>`; }
   app.innerHTML = `<main>${body}</main><nav class="tabs" aria-label="Hovedmeny"><div>${tabs.map(([k, l, i]) => `<button data-act="tab" data-v="${k}" ${S.tab === k ? 'aria-current="page"' : ''}>${i}${l}</button>`).join('')}</div></nav>`;
+}
+function renderMustPw() {
+  const min = ADMIN ? 10 : 8;
+  $('#app').innerHTML = `<div class="login"><div class="box"><div class="logo${ADMIN ? ' adm' : ''}">${ADMIN ? 'ADM' : '307'}</div><h1>Velg nytt passord</h1>
+  <p class="muted" style="margin:6px 0 24px">Passordet du logget inn med ble satt av administrator. Velg et eget passord som bare du kjenner før du fortsetter.</p>
+  <form data-form="password">${field(`Nytt passord (minst ${min} tegn)`, `<input type="password" name="pw" minlength="${min}" required autocomplete="new-password">`)}${field('Gjenta', `<input type="password" name="pw2" minlength="${min}" required autocomplete="new-password">`)}
+  <div class="err" id="perr"></div><button class="btn wide">Lagre og fortsett</button></form>
+  <button class="btn ghost wide" style="margin-top:8px" data-act="logout">Logg ut</button></div></div>`;
 }
 function renderLogin() {
   $('#app').innerHTML = ADMIN
@@ -715,10 +749,12 @@ const A = {
   emp: d => openSheet(() => sheetEmp(d.id)),
   copy: () => openSheet(sheetCopy),
   password: () => openSheet(sheetPassword),
-  logout: async () => { await sb.auth.signOut(); },
+  logout: async () => { await pushOff(); await sb.auth.signOut(); },
   enableNotif: async () => {
-    if (!('Notification' in window)) return toast('Legg appen på Hjem-skjermen for å få varsler på iPhone');
-    const p = await Notification.requestPermission(); toast(p === 'granted' ? 'Varsler er slått på' : 'Varsler er ikke tillatt'); await render();
+    if (!pushOk()) return toast('På iPhone: Del → Legg til på Hjem-skjerm, og åpne appen derfra');
+    if (Notification.permission === 'denied') return toast('Varsler er blokkert. Slå dem på i Innstillinger → Varslinger');
+    try { toast(await pushSub(true) ? 'Varsler er slått på' : 'Varsler er ikke tillatt'); } catch (e) { console.error(e); toast('Kunne ikke slå på varsler'); }
+    await render();
   },
   clockIn: async () => {
     if (openEntry()) return toast('Du er allerede stemplet inn');
@@ -882,6 +918,7 @@ const F = {
     const { error } = await sb.auth.updateUser({ password: f.get('pw') });
     if (error) return err('perr', error.message);
     closeSheet(); toast('Passordet er endret');
+    if (S.mustPw) { await loadAll(); if (S.me) { subscribe(); pushSub(false).catch(() => { }); } await render(); }
   },
 };
 
@@ -915,7 +952,6 @@ function subscribe() {
   channel = sb.channel('db').on('postgres_changes', { event: '*', schema: 'public' }, p => {
     if (p.table === 'notifications' && p.eventType === 'INSERT' && p.new.user_id === S.uid) {
       toast(p.new.title);
-      try { if ('Notification' in window && Notification.permission === 'granted' && document.hidden) new Notification(p.new.title, { body: p.new.body, icon: 'icon-180.png' }); } catch {}
     }
     clearTimeout(rt); rt = setTimeout(refresh, 400);
   }).subscribe();
@@ -936,6 +972,6 @@ sb.auth.onAuthStateChange((event, session) => {
     if (!session) { S.me = null; S.uid = null; channel?.unsubscribe(); closeSheet(); return render(); }
     if (S.uid === session.user.id && event !== 'SIGNED_IN') return;
     if (S.uid === session.user.id && S.me) return;
-    S.uid = session.user.id; await loadAll(); if (S.me) subscribe(); await render();
+    S.uid = session.user.id; await loadAll(); if (S.me && !S.mustPw) { subscribe(); pushSub(false).catch(() => { }); } await render();
   });
 });
