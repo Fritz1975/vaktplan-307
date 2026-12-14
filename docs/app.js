@@ -1,5 +1,5 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.1/+esm';
-import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift, itemFromEntry, workedMin, computePay } from './calc.js?v=6';
+import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift, itemFromEntry, workedMin, computePay } from './calc.js?v=7';
 
 // Offentlig nøkkel: all tilgang styres av databasereglene (RLS), ikke av appen
 const sb = createClient('https://mvmoyjxjpuvureatjsrd.supabase.co', 'sb_publishable_Kw_i_51gQMALKVI_YU85gw_1hBEWu2j');
@@ -335,16 +335,17 @@ async function aEmps() {
   return `<div class="btns" style="margin-bottom:12px"><button class="btn" data-act="emp">+ Ny ansatt</button></div><div class="list">${S.emps.map(e => `<button class="row" data-act="emp" data-id="${e.id}"><span class="dot ${e.position}"></span><div class="grow"><b class="${e.active ? '' : 'strike'}">${esc(e.full_name)}</b><div class="small muted">${e.ansattnr ? 'Nr ' + esc(e.ansattnr) : 'Uten ansattnr'} · ${ROLE[e.position]}${e.has_login ? '' : ' · ingen innlogging'}${e.is_admin ? ' · Administrator' : ''}${e.active ? '' : ' · Deaktivert'}</div></div><b class="num">${S.wages[e.id] != null ? kr(S.wages[e.id]) + '/t' : '–'}</b></button>`).join('')}</div>`;
 }
 async function aTimer() {
-  const es = await adminEntries(S.month);
+  const es = await adminEntries(S.month), sh = (await monthShifts(S.month)).filter(s => s.published && live(s));
   const rows = S.emps.map(e => {
-    const mine = es.filter(x => x.employee_id === e.id && done(x)); if (!mine.length) return '';
+    const mine = es.filter(x => x.employee_id === e.id && done(x)), pl = sh.filter(s => s.employee_id === e.id).reduce((m, s) => m + workedMin(itemFromShift(s)), 0);
+    if (!mine.length && !pl) return '';
     const r = S.wages[e.id], all = computePay(mine.map(itemFromEntry), r, S.rules, e.id), ok = computePay(mine.filter(x => x.status !== 'registrert').map(itemFromEntry), r, S.rules, e.id);
-    return `<tr><td>${esc(e.full_name)}</td><td class="r">${hrs(all.minutes)}</td><td class="r">${kr(all.total)}</td><td class="r">${kr(ok.total)}</td></tr>`;
+    return `<tr><td>${esc(e.full_name)}</td><td class="r">${hrs(pl)}</td><td class="r">${hrs(all.minutes)}</td><td class="r">${kr(all.total)}</td><td class="r">${kr(ok.total)}</td></tr>`;
   }).join('');
   const list = es.filter(e => S.teFilter === 'alle' || e.status === 'registrert').sort((a, b) => b.clock_in.localeCompare(a.clock_in));
   const ready = list.filter(e => e.status === 'registrert' && done(e));
-  return mnav('month', S.month) + `<h2 style="margin-top:0">Lønnsgrunnlag</h2><div class="card scroll"><table><thead><tr><th>Ansatt</th><th class="r">Timer</th><th class="r">Estimert</th><th class="r">Godkjent</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="muted">Ingen registrerte timer</td></tr>'}</tbody></table></div>
-  <p class="note">Estimert brutto etter timelønn og lønnsregler.</p>
+  return mnav('month', S.month) + `<h2 style="margin-top:0">Lønnsgrunnlag</h2><div class="card scroll"><table><thead><tr><th>Ansatt</th><th class="r">Hele mnd</th><th class="r">Jobbet hittil</th><th class="r">Estimert</th><th class="r">Godkjent</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="muted">Ingen vakter denne måneden</td></tr>'}</tbody></table></div>
+  <p class="note">«Hele mnd» er alle planlagte vakter i måneden. «Jobbet hittil» er fullførte vakter (føres automatisk når vakten er over). Estimert brutto etter timelønn og lønnsregler.</p>
   <h2>Registreringer</h2>${seg('teFilter', S.teFilter, [['venter', 'Til godkjenning'], ['alle', 'Alle']])}
   ${ready.length ? `<button class="btn wide" style="margin-bottom:10px" data-act="approveAll">Godkjenn alle ${ready.length} fullførte</button>` : ''}
   <div class="list">${list.map(e => `<button class="row" data-act="entryAdmin" data-id="${e.id}"><div class="grow"><b>${esc(name(e.employee_id))}</b><div class="small muted num">${fmtDay(e.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${e.planned_start ? `plan ${t5(e.planned_start)}–${t5(e.planned_end)} · ` : ''}${e.auto ? 'fra vaktplan' : 'faktisk'} ${hm(new Date(e.clock_in))}–${e.clock_out ? hm(new Date(e.clock_out)) : 'pågår'}</div></div><div style="text-align:right"><b class="num">${done(e) ? hmin(workedMin(itemFromEntry(e))) : '–'}</b><div>${chip(...TE[e.status])}</div></div></button>`).join('') || '<div class="empty small">Ingen registreringer</div>'}</div>`;
