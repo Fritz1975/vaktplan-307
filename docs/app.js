@@ -1,5 +1,5 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.1/+esm';
-import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift as _itemS, itemFromEntry as _itemE, workedMin, computePay } from './calc.js?v=18';
+import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift as _itemS, itemFromEntry as _itemE, workedMin, computePay } from './calc.js?v=19';
 
 // Offentlig nøkkel: all tilgang styres av databasereglene (RLS), ikke av appen
 // Samme kode og database, to apper: ansattappen (/) og administratorappen (/admin/, <html data-app="admin">)
@@ -470,9 +470,12 @@ function aAccount() {
 async function aPlan() {
   const all = await monthShifts(S.month), unpub = all.filter(s => !s.published).length;
   const d0 = S.month, days = new Date(d0.getFullYear(), d0.getMonth() + 1, 0).getDate();
-  let html = mnav('month', S.month) + `<div class="btns" style="margin-bottom:6px"><button class="btn" data-act="publish" ${unpub ? '' : 'disabled'}>Publiser${unpub ? ` (${unpub})` : 'ert'}</button><button class="btn sec" data-act="editShift">+ Ny vakt</button><button class="btn sec" data-act="copy">Kopier uke/måned</button></div>
+  let html = mnav('month', S.month) + `<div class="btns" style="margin-bottom:6px"><button class="btn" data-act="publish" ${unpub ? '' : 'disabled'}>${unpub ? `Publiser utkast (${unpub})` : 'Alt er publisert'}</button><button class="btn sec" data-act="editShift">+ Ny vakt</button><button class="btn sec" data-act="copy">Kopier uke/måned</button>${all.some(s => s.published && s.date > today() && live(s)) ? '<button class="btn sec" data-act="unpublish">Gjør til utkast</button>' : ''}</div>
     <p class="note" style="margin-bottom:8px">${all.length} vakter · ${unpub ? `${unpub} upubliserte (stiplet) er bare synlige for administrator` : 'alt er publisert'}</p>`;
-  for (let i = 1; i <= days; i++) {
+  // Inneværende måned: start på i dag, tidligere dager bak en knapp
+  const t = today(), cur = t.slice(0, 7) === ymd(d0).slice(0, 7), from = cur && !S.showPast ? +t.slice(8) : 1;
+  if (cur && +t.slice(8) > 1) html += `<button class="btn ghost wide" style="margin:2px 0 8px" data-act="togglePast">${S.showPast ? 'Skjul tidligere vakter' : `Vis tidligere vakter (1.–${+t.slice(8) - 1}. ${fmtMonth(d0).split(' ')[0].toLowerCase()})`}</button>`;
+  for (let i = from; i <= days; i++) {
     const ds = ymd(new Date(d0.getFullYear(), d0.getMonth(), i)), xs = all.filter(s => s.date === ds).sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role) || byStart(a, b));
     html += `<div class="role-h" style="justify-content:space-between;text-transform:none;letter-spacing:0;font-size:14px;color:var(--ink)"><button class="btn ghost sm" style="padding:0" data-act="day" data-d="${ds}">${fmtDay(ds, { weekday: 'long', day: 'numeric', month: 'short' })}</button><button class="btn ghost sm" data-act="editShift" data-date="${ds}" aria-label="Ny vakt ${fmtDay(ds)}">+ Vakt</button></div>${(w => w.length ? `<p class="small" style="margin:-2px 0 6px 4px;color:var(--amber)">✱ Ønsker fri: ${w.map(id => esc(firstName(name(id)))).join(', ')}</p>` : '')([...wishersOn(ds)])}
       <div class="list">${xs.map(s => { const [l, c] = status(s, xs); return `<button class="row ${s.published ? '' : 'unpub'}" data-act="editShift" data-id="${s.id}"><span class="dot ${s.role}"></span><div class="grow"><b class="${live(s) ? '' : 'strike'}">${esc(name(s.employee_id))}</b><div class="small muted num">${plan(s)} · ${ROLE[s.role]}${s.break_min ? ` · pause ${s.break_min} min` : ''}</div></div>${chip(l, c)}</button>`; }).join('') || '<div class="empty small">Ingen vakter</div>'}</div>`;
@@ -636,7 +639,7 @@ async function sheetShift(id, date, kind = 'ordinar') {
   ${field('Pause (minutter)', `<input type="number" name="break" min="0" max="240" value="${s?.break_min ?? 0}" inputmode="numeric">`)}
   ${field('Notat', `<input name="notes" maxlength="500" value="${esc(s?.notes)}">`)}
   ${s ? '' : `<div class="f"><span class="small muted" style="display:block;margin:0 0 6px 4px">Gjenta på disse ukedagene ut måneden</span><div class="days7">${WD.map((w, i) => `<label>${w}<input type="checkbox" name="repeat" value="${i + 1}"></label>`).join('')}</div></div>
-  <label class="check" style="border:0"><input type="checkbox" name="publish" ${monthPublished || kind === 'ekstra' ? 'checked' : ''}>Publiser med en gang</label>`}
+  <label class="check" style="border:0"><input type="checkbox" name="publish" ${kind === 'ekstra' ? 'checked' : ''}>Publiser med en gang<span class="small muted" style="display:block">Ellers lagres vakten som utkast – ansatte ser den ikke før du publiserer</span></label>`}
   <button class="btn wide" style="margin-top:6px">${s ? 'Lagre endringer' : 'Legg til'}</button></form>
   ${s ? `<h3 style="margin:20px 0 8px">Bemanning</h3><div class="btns">
     ${live(s) && s.employee_id ? `<button class="btn sm sec" data-act="adminAbs" data-id="${s.id}" data-t="syk">Syk</button><button class="btn sm sec" data-act="adminAbs" data-id="${s.id}" data-t="kan_ikke">Kan ikke møte</button>` : ''}
@@ -717,6 +720,14 @@ function sheetCopy() {
   <form data-form="copyMonth" style="margin-top:22px"><h3 style="margin-bottom:8px">Kopier en hel måned</h3>
   ${field('Fra måned', `<input type="month" name="from" value="${mkey(prev)}" required>`)}${field(`Til måned`, `<input type="month" name="to" value="${mkey(S.month)}" required>`)}
   <p class="note" style="margin:-4px 0 12px">Vaktene legges på samme ukedag. Kopien blir upublisert, så du kan justere før du publiserer.</p><button class="btn wide sec">Kopier måned</button></form>`;
+}
+async function sheetPublish() {
+  const xs = (await monthShifts(S.month)).filter(s => !s.published), people = new Set(xs.map(s => s.employee_id).filter(Boolean));
+  return sheetHead(`Publiser ${fmtMonth(S.month).toLowerCase()}`) + `<form data-form="publish">
+  <div class="card" style="margin-bottom:12px"><div class="kv"><span>Utkast som publiseres</span><b>${xs.length} vakter</b></div><div class="kv"><span>Ansatte som får nye vakter</span><b>${people.size}</b></div></div>
+  <label class="check"><input type="checkbox" name="notify" checked>Send varsel<span class="small muted" style="display:block">Hver person får ett samlet varsel, f.eks. «Ny vaktplan for januar – 12 nye vakter». Ingen varsel per vakt.</span></label>
+  <button class="btn wide" style="margin-top:12px" ${xs.length ? '' : 'disabled'}>Publiser ${xs.length} vakter</button></form>
+  <p class="note">Senere endringer i publiserte vakter (bytte, avlysning, ny tid) varsler bare den som berøres.</p>`;
 }
 function sheetPassword() {
   const min = ADMIN ? 10 : 8;
@@ -817,10 +828,12 @@ const A = {
   cancelShift: async d => { if (!confirm('Avlyse vakten? Den ansatte får beskjed.')) return; await q(sb.from('shifts').update({ status: 'avlyst' }).eq('id', d.id)); closeSheet(); toast('Vakten er avlyst'); await refresh(); },
   reactivate: async d => { await q(sb.from('shifts').update({ status: 'aktiv' }).eq('id', d.id)); closeSheet(); await refresh(); },
   delShift: async d => { if (!confirm('Slette vakten permanent? Registrerte timer beholdes. Bruk «Avlys» hvis den skal synes i historikken.')) return; await q(sb.from('shifts').delete().eq('id', d.id)); closeSheet(); toast('Vakten er slettet'); await refresh(); },
-  publish: async () => {
-    if (!confirm(`Publisere vaktplanen for ${fmtMonth(S.month)}? Alle ansatte med vakter får varsel.`)) return;
-    const n = await q(sb.rpc('publish_month', { p_year: S.month.getFullYear(), p_month: S.month.getMonth() + 1 }));
-    toast(`${n} vakter publisert`); await refresh();
+  publish: () => openSheet(sheetPublish),
+  togglePast: async () => { S.showPast = !S.showPast; await render(); },
+  unpublish: async () => {
+    if (!confirm(`Gjøre kommende vakter i ${fmtMonth(S.month).toLowerCase()} om til utkast? De forsvinner fra de ansattes plan til du publiserer igjen. Ingen får varsel.`)) return;
+    const n = await q(sb.rpc('unpublish_month', { p_year: S.month.getFullYear(), p_month: S.month.getMonth() + 1 }));
+    toast(`${n} vakter er nå utkast`); await refresh();
   },
   approveAll: async () => {
     const ids = (await adminEntries(S.month)).filter(e => e.status === 'registrert' && done(e)).map(e => e.id);
@@ -953,6 +966,10 @@ const F = {
       pairs.push([ymd(src), ymd(x)]);
     }
     await copyRange(pairs);
+  },
+  publish: async f => {
+    const n = await q(sb.rpc('publish_month', { p_year: S.month.getFullYear(), p_month: S.month.getMonth() + 1, p_notify: !!f.get('notify') }));
+    closeSheet(); toast(`${n} vakter publisert${f.get('notify') ? ' – varsel sendt' : ' uten varsel'}`); await refresh();
   },
   password: async f => {
     if (f.get('pw') !== f.get('pw2')) return err('perr', 'Passordene er ikke like');
