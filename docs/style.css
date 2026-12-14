@@ -134,3 +134,6 @@ td.r,th.r{text-align:right}
 .alert{display:flex;gap:12px;align-items:center;background:var(--accbg);color:var(--acc);border-radius:14px;padding:12px 14px;font-weight:600;font-size:15px;border:0;width:100%;text-align:left;cursor:pointer}
 .alert+.alert{margin-top:8px}
 .row.wrap{flex-wrap:wrap}.row.wrap .grow{min-width:60%}.row.wrap .btns{margin-left:auto}
+tr.sum td{border-top:1px solid var(--line);font-weight:600}
+.pay td,.pay th{padding-left:6px;padding-right:0;font-size:13px}.pay td:first-child,.pay th:first-child{padding-left:0}.pay td .small{font-size:11px}.pay.card{padding-left:12px;padding-right:12px}
+.pay td:first-child{white-space:normal}
