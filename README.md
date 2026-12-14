@@ -40,7 +40,9 @@ Begge bruker samme kode (`docs/app.js`, modus styres av `<html data-app="admin">
 
 **Ønsket fri** (`day_off_wishes`): ansatte krysser av dager under Vaktplan → Ønsket fri (bare fremtidige dager). Kun den ansatte og admin ser dem. I admin-vaktplanen står «✱ Ønsker fri: …» under hver dag, og i vaktskjemaet er de merket ✱ og sortert sist.
 
-**Vaktkoder**: skriv koden (K3, S1, D1 …) i vaktskjemaet, så fylles tid og rolle inn. Kodene læres fra eksisterende vakter (notatet «Kode X», vanligste tid per kode) – ingen egen tabell å vedlikeholde. En ny kode blir kjent så snart den er brukt én gang.
+**Vaktkoder** (`shift_codes`): fast liste (22 koder fra papirlistene). Trykk på en kode i vaktskjemaet, så fylles tid og rolle inn. Listen kan ikke endres fra appen, og databasen avviser ukjente koder (`shift_code_guard`). Nye koder legges inn direkte i databasen.
+
+**Fjern vakter** (`delete_shifts`): slett flere kommende vakter for én ansatt på én gang, med ett samlet varsel i stedet for ett per vakt.
 
 **Tillegg per vakt** (`shift_addons`): det finnes ingen faste kvelds- eller helgetillegg. Administrator legger tillegg (kr per time, fast beløp eller % av timelønn) på enkeltvakter, f.eks. 1. januar og 17. mai – eventuelt på alle vakter samme dag. Kun den ansatte selv og admin ser dem, og de følger med hvis noen overtar vakten.
 

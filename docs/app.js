@@ -1,5 +1,5 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.1/+esm';
-import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift as _itemS, itemFromEntry as _itemE, workedMin, computePay } from './calc.js?v=19';
+import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift as _itemS, itemFromEntry as _itemE, workedMin, computePay } from './calc.js?v=20';
 
 // Offentlig nøkkel: all tilgang styres av databasereglene (RLS), ikke av appen
 // Samme kode og database, to apper: ansattappen (/) og administratorappen (/admin/, <html data-app="admin">)
@@ -83,12 +83,9 @@ const wishersOn = d => new Set(S.wishes.filter(w => w.date === d).map(w => w.emp
 const empOpts = (sel, role, blank = '', avail = new Set(), off = new Set()) => (blank ? `<option value="">${blank}</option>` : '') +
   S.emps.filter(e => e.active || e.id === sel).sort((a, b) => avail.has(b.id) - avail.has(a.id) || off.has(a.id) - off.has(b.id) || (b.position === role) - (a.position === role) || a.full_name.localeCompare(b.full_name))
     .map(e => `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${avail.has(e.id) ? '✓ ' : off.has(e.id) ? '✱ ' : ''}${esc(e.full_name)} · ${ROLE[e.position]}${avail.has(e.id) ? ' · tilgjengelig' : off.has(e.id) ? ' · ønsker fri' : ''}</option>`).join('');
-// Vaktkoder lært fra vaktene som finnes (notat «Kode K3»): vanligste tid og rolle per kode
+// Vaktkoder: fast liste i databasen (shift_codes) – kan ikke endres eller utvides fra appen
 async function shiftCodes() {
-  if (S.codes) return S.codes;
-  const rows = await q(sb.from('shifts').select('notes, role, start_time, end_time').like('notes', 'Kode %').limit(5000)), n = {};
-  for (const r of rows) { const c = r.notes.match(/^Kode (\S+)/)?.[1]?.toUpperCase(); if (!c) continue; const k = `${r.role}|${t5(r.start_time)}|${t5(r.end_time)}`; (n[c] ||= {})[k] = (n[c][k] || 0) + 1; }
-  S.codes = Object.fromEntries(Object.entries(n).map(([c, m]) => { const [role, start, end] = Object.entries(m).sort((a, b) => b[1] - a[1])[0][0].split('|'); return [c, { role, start, end }]; }));
+  if (!S.codes) S.codes = Object.fromEntries((await q(sb.from('shift_codes').select('*'))).map(c => [c.code, { role: c.role, start: t5(c.start_time), end: t5(c.end_time) }]));
   return S.codes;
 }
 const roleOpts = sel => ROLES.map(r => `<option value="${r}" ${r === sel ? 'selected' : ''}>${ROLE[r]}</option>`).join('');
@@ -470,7 +467,7 @@ function aAccount() {
 async function aPlan() {
   const all = await monthShifts(S.month), unpub = all.filter(s => !s.published).length;
   const d0 = S.month, days = new Date(d0.getFullYear(), d0.getMonth() + 1, 0).getDate();
-  let html = mnav('month', S.month) + `<div class="btns" style="margin-bottom:6px"><button class="btn" data-act="publish" ${unpub ? '' : 'disabled'}>${unpub ? `Publiser utkast (${unpub})` : 'Alt er publisert'}</button><button class="btn sec" data-act="editShift">+ Ny vakt</button><button class="btn sec" data-act="copy">Kopier uke/måned</button>${all.some(s => s.published && s.date > today() && live(s)) ? '<button class="btn sec" data-act="unpublish">Gjør til utkast</button>' : ''}</div>
+  let html = mnav('month', S.month) + `<div class="btns" style="margin-bottom:6px"><button class="btn" data-act="publish" ${unpub ? '' : 'disabled'}>${unpub ? `Publiser utkast (${unpub})` : 'Alt er publisert'}</button><button class="btn sec" data-act="editShift">+ Ny vakt</button><button class="btn sec" data-act="copy">Kopier uke/måned</button><button class="btn sec" data-act="bulkDel">Fjern vakter</button>${all.some(s => s.published && s.date > today() && live(s)) ? '<button class="btn sec" data-act="unpublish">Gjør til utkast</button>' : ''}</div>
     <p class="note" style="margin-bottom:8px">${all.length} vakter · ${unpub ? `${unpub} upubliserte (stiplet) er bare synlige for administrator` : 'alt er publisert'}</p>`;
   // Inneværende måned: start på i dag, tidligere dager bak en knapp
   const t = today(), cur = t.slice(0, 7) === ymd(d0).slice(0, 7), from = cur && !S.showPast ? +t.slice(8) : 1;
@@ -631,13 +628,14 @@ async function sheetShift(id, date, kind = 'ordinar') {
   ${await (async () => { const codes = await shiftCodes(), cur = s?.notes?.match(/^Kode (\S+)/)?.[1] || ''; const byRole = ROLES.map(r => [r, Object.entries(codes).filter(([, x]) => x.role === r).sort((a, b) => a[1].start.localeCompare(b[1].start) || a[0].localeCompare(b[0], 'nb', { numeric: true }))]).filter(([, xs]) => xs.length);
     return `<div class="f"><span class="small muted" style="display:block;margin:0 0 6px 4px">Vaktkode – trykk for å fylle inn tid og rolle</span>
     <div class="codes">${byRole.map(([r, xs]) => `<div class="codes-h"><span class="dot ${r}"></span>${ROLE[r]}</div><div class="codes-g">${xs.map(([c, x]) => `<button type="button" class="code" data-act="pickCode" data-c="${esc(c)}" aria-pressed="${c === cur.toUpperCase()}"><b>${esc(c)}</b><span>${x.start}–${x.end}</span></button>`).join('')}</div>`).join('')}</div>
-    <input name="code" value="${esc(cur)}" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="Eller skriv en ny kode" data-act-input="code" style="margin-top:8px"></div>`; })()}
+    <div style="display:flex;justify-content:space-between;align-items:center;margin:2px 2px 0"><span class="small muted">${cur && !codes[cur.toUpperCase()] ? `Ukjent kode «${esc(cur)}» – velg en kode over` : ''}</span><button type="button" class="btn ghost sm" data-act="pickCode" data-c="">Ingen kode</button></div>
+    <input type="hidden" name="code" value="${esc(codes[cur.toUpperCase()] ? cur.toUpperCase() : '')}" data-act-input="code"></div>`; })()}
   ${field('Ansatt', `<select name="emp" data-act-change="empRole">${empOpts(s?.employee_id, s?.role, 'Ubesatt', new Set(), wishersOn(d))}</select>`)}
   ${s?.employee_id && wishersOn(d).has(s.employee_id) ? `<p class="chip amber" style="margin:-4px 0 12px">✱ ${esc(firstName(name(s.employee_id)))} har ønsket fri denne dagen</p>` : ''}
   <div class="grid2">${field('Dato', `<input type="date" name="date" value="${d}" required>`)}${field('Rolle', `<select name="role">${roleOpts(s?.role || 'servitor')}</select>`)}</div>
   <div class="grid2">${field('Start', `<input type="time" name="start" value="${t5(s?.start_time) || '16:00'}" required>`)}${field('Slutt', `<input type="time" name="end" value="${t5(s?.end_time) || '22:00'}" required>`)}</div>
   ${field('Pause (minutter)', `<input type="number" name="break" min="0" max="240" value="${s?.break_min ?? 0}" inputmode="numeric">`)}
-  ${field('Notat', `<input name="notes" maxlength="500" value="${esc(s?.notes)}">`)}
+  ${field('Notat', `<input name="notes" maxlength="500" value="${esc((s?.notes || '').replace(/^Kode \S+\s*·?\s*/, ''))}">`)}
   ${s ? '' : `<div class="f"><span class="small muted" style="display:block;margin:0 0 6px 4px">Gjenta på disse ukedagene ut måneden</span><div class="days7">${WD.map((w, i) => `<label>${w}<input type="checkbox" name="repeat" value="${i + 1}"></label>`).join('')}</div></div>
   <label class="check" style="border:0"><input type="checkbox" name="publish" ${kind === 'ekstra' ? 'checked' : ''}>Publiser med en gang<span class="small muted" style="display:block">Ellers lagres vakten som utkast – ansatte ser den ikke før du publiserer</span></label>`}
   <button class="btn wide" style="margin-top:6px">${s ? 'Lagre endringer' : 'Legg til'}</button></form>
@@ -720,6 +718,18 @@ function sheetCopy() {
   <form data-form="copyMonth" style="margin-top:22px"><h3 style="margin-bottom:8px">Kopier en hel måned</h3>
   ${field('Fra måned', `<input type="month" name="from" value="${mkey(prev)}" required>`)}${field(`Til måned`, `<input type="month" name="to" value="${mkey(S.month)}" required>`)}
   <p class="note" style="margin:-4px 0 12px">Vaktene legges på samme ukedag. Kopien blir upublisert, så du kan justere før du publiserer.</p><button class="btn wide sec">Kopier måned</button></form>`;
+}
+async function sheetBulkDel() {
+  const t = today(), xs = (await monthShifts(S.month)).filter(s => s.date >= t && s.employee_id);
+  const people = [...new Set(xs.map(s => s.employee_id))].sort((a, b) => name(a).localeCompare(name(b), 'nb'));
+  const mine = xs.filter(s => s.employee_id === S.bulkEmp).sort((a, b) => a.date.localeCompare(b.date) || byStart(a, b));
+  return sheetHead(`Fjern vakter i ${fmtMonth(S.month).toLowerCase()}`) + `
+  ${field('Ansatt', `<select data-act-change="bulkEmp"><option value="">Velg ansatt</option>${people.map(id => `<option value="${id}" ${id === S.bulkEmp ? 'selected' : ''}>${esc(name(id))} (${xs.filter(s => s.employee_id === id).length})</option>`).join('')}</select>`)}
+  ${S.bulkEmp ? `<form data-form="bulkDel">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin:4px 4px 6px"><b>${mine.length} vakter fra i dag</b><button type="button" class="btn ghost sm" data-act="bulkAll">Velg alle / ingen</button></div>
+    <div class="list">${mine.map(s => `<label class="row check"><input type="checkbox" name="id" value="${s.id}" checked><div class="grow"><b>${fmtDay(s.date, { weekday: 'short', day: 'numeric', month: 'short' })}</b><div class="small muted num">${plan(s)} · ${ROLE[s.role]}${s.published ? '' : ' · utkast'}${live(s) ? '' : ' · ' + s.status}</div></div></label>`).join('')}</div>
+    <label class="check" style="border:0"><input type="checkbox" name="notify" checked>Send ett samlet varsel til ${esc(firstName(name(S.bulkEmp)))}</label><p class="note" style="margin-top:0">Gjelder bare publiserte vakter. Utkast varsles aldri.</p>
+    <button class="btn danger wide" style="margin-top:8px">Slett valgte vakter</button></form>` : '<p class="note">Velg hvem du vil fjerne vakter for. Vakter som har vært, kan ikke slettes her.</p>'}`;
 }
 async function sheetPublish() {
   const xs = (await monthShifts(S.month)).filter(s => !s.published), people = new Set(xs.map(s => s.employee_id).filter(Boolean));
@@ -829,6 +839,9 @@ const A = {
   reactivate: async d => { await q(sb.from('shifts').update({ status: 'aktiv' }).eq('id', d.id)); closeSheet(); await refresh(); },
   delShift: async d => { if (!confirm('Slette vakten permanent? Registrerte timer beholdes. Bruk «Avlys» hvis den skal synes i historikken.')) return; await q(sb.from('shifts').delete().eq('id', d.id)); closeSheet(); toast('Vakten er slettet'); await refresh(); },
   publish: () => openSheet(sheetPublish),
+  bulkDel: () => { S.bulkEmp = null; return openSheet(sheetBulkDel); },
+  bulkEmp: async (d, el) => { S.bulkEmp = el.value || null; await renderSheet(); },
+  bulkAll: (d, el) => { const cs = [...el.closest('form').querySelectorAll('[name=id]')], on = !cs.every(c => c.checked); cs.forEach(c => (c.checked = on)); },
   togglePast: async () => { S.showPast = !S.showPast; await render(); },
   unpublish: async () => {
     if (!confirm(`Gjøre kommende vakter i ${fmtMonth(S.month).toLowerCase()} om til utkast? De forsvinner fra de ansattes plan til du publiserer igjen. Ingen får varsel.`)) return;
@@ -893,7 +906,6 @@ const F = {
     const id = f.get('id');
     const code = (f.get('code') || '').trim().toUpperCase(), rest = (f.get('notes') || '').replace(/^Kode \S+\s*·?\s*/, '').trim();
     const row = { employee_id: f.get('emp') || null, date: f.get('date'), start_time: f.get('start'), end_time: f.get('end'), role: f.get('role'), break_min: +f.get('break') || 0, notes: [code && 'Kode ' + code, rest].filter(Boolean).join(' · ') || null };
-    S.codes = null;
     if (id) { await q(sb.from('shifts').update(row).eq('id', id)); toast('Vakten er lagret'); }
     else {
       const days = f.getAll('repeat').map(Number); let dates = [row.date];
@@ -967,6 +979,13 @@ const F = {
     }
     await copyRange(pairs);
   },
+  bulkDel: async f => {
+    const ids = f.getAll('id');
+    if (!ids.length) return toast('Ingen vakter er valgt');
+    if (!confirm(`Slette ${ids.length} vakter for ${name(S.bulkEmp)}? Dette kan ikke angres.`)) return;
+    const n = await q(sb.rpc('delete_shifts', { p_ids: ids, p_notify: !!f.get('notify') }));
+    closeSheet(); toast(`${n} vakter slettet`); await refresh();
+  },
   publish: async f => {
     const n = await q(sb.rpc('publish_month', { p_year: S.month.getFullYear(), p_month: S.month.getMonth() + 1, p_notify: !!f.get('notify') }));
     closeSheet(); toast(`${n} vakter publisert${f.get('notify') ? ' – varsel sendt' : ' uten varsel'}`); await refresh();
@@ -996,6 +1015,7 @@ document.addEventListener('submit', async ev => {
   finally { busy = false; btns.forEach(b => (b.disabled = false)); }
 });
 document.addEventListener('change', ev => {
+  if (ev.target.dataset.actChange === 'bulkEmp') return A.bulkEmp(ev.target.dataset, ev.target);
   if (ev.target.dataset.actChange !== 'empRole') return;
   const e = S.emps.find(x => x.id === ev.target.value), role = ev.target.form.role;
   if (e && role) role.value = e.position;
