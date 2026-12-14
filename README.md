@@ -38,6 +38,10 @@ Begge bruker samme kode (`docs/app.js`, modus styres av `<html data-app="admin">
 
 **Passordbytte ved første innlogging** (`must_change_pw`): når administrator setter eller tilbakestiller et passord, må personen velge sitt eget før de får tilgang til data. Dette håndheves i databasen (`is_staff()` / `is_admin()`), ikke bare i appen.
 
+**Ønsket fri** (`day_off_wishes`): ansatte krysser av dager under Vaktplan → Ønsket fri (bare fremtidige dager). Kun den ansatte og admin ser dem. I admin-vaktplanen står «✱ Ønsker fri: …» under hver dag, og i vaktskjemaet er de merket ✱ og sortert sist.
+
+**Vaktkoder**: skriv koden (K3, S1, D1 …) i vaktskjemaet, så fylles tid og rolle inn. Kodene læres fra eksisterende vakter (notatet «Kode X», vanligste tid per kode) – ingen egen tabell å vedlikeholde. En ny kode blir kjent så snart den er brukt én gang.
+
 **Tillegg per vakt** (`shift_addons`): det finnes ingen faste kvelds- eller helgetillegg. Administrator legger tillegg (kr per time, fast beløp eller % av timelønn) på enkeltvakter, f.eks. 1. januar og 17. mai – eventuelt på alle vakter samme dag. Kun den ansatte selv og admin ser dem, og de følger med hvis noen overtar vakten.
 
 **Ekstravakter** (`availability`): ansatte melder seg tilgjengelige for dager eller ledige vakter; administrator får varsel og ser dem i Bemanning og når en erstatter velges.

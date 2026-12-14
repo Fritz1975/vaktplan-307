@@ -1,5 +1,5 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.1/+esm';
-import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift as _itemS, itemFromEntry as _itemE, workedMin, computePay } from './calc.js?v=16';
+import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift as _itemS, itemFromEntry as _itemE, workedMin, computePay } from './calc.js?v=17';
 
 // Offentlig nøkkel: all tilgang styres av databasereglene (RLS), ikke av appen
 // Samme kode og database, to apper: ansattappen (/) og administratorappen (/admin/, <html data-app="admin">)
@@ -21,12 +21,13 @@ const ROLE_PL = { sjafor: 'Sjåfører', kokk: 'Kokker', servitor: 'Servitører' 
 const ABS = { syk: 'Syk', kan_ikke: 'Kan ikke møte', annet: 'Annet fravær' };
 const TE = { registrert: ['Til godkjenning', 'amber'], godkjent: ['Godkjent', 'green'], korrigert: ['Korrigert', 'blue'] };
 const WD = ['Man', 'Tir', 'Ons', 'Tor', 'Fre', 'Lør', 'Søn'];
-const TABLES = { shifts: 'Vakt', time_entries: 'Timer', absences: 'Fravær', swap_requests: 'Vaktbytte', employees: 'Ansatt', wages: 'Timelønn', pay_rules: 'Lønnsregel', shift_addons: 'Tillegg', admin_profiles: 'Administratorprofil', availability: 'Ekstravakt', tilgang: 'Tilgang' };
+const TABLES = { shifts: 'Vakt', time_entries: 'Timer', absences: 'Fravær', swap_requests: 'Vaktbytte', employees: 'Ansatt', wages: 'Timelønn', pay_rules: 'Lønnsregel', shift_addons: 'Tillegg', admin_profiles: 'Administratorprofil', availability: 'Ekstravakt', day_off_wishes: 'Ønsket fri', tilgang: 'Tilgang' };
 const LEVEL = { hoved: 'Hovedadministrator', vaktplan: 'Vaktplanansvarlig', lonn: 'Lønnsansvarlig' };
 
 const S = {
   tab: ADMIN ? 'oversikt' : 'hjem', planSub: 'min', paySub: 'timer', moreSub: 'logg', timerSub: 'uke', adminSub: 'oversikt', dayMode: 'oppdatert', teFilter: 'venter', payView: 'idag',
   month: new Date(new Date().getFullYear(), new Date().getMonth(), 1), pmonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+  offMonth: new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1), wishes: [], codes: null,
   day: ymd(new Date()), mc: {}, ec: {}, emps: [], entries: [], myShifts: [], rules: [], notifs: [], abs: [], swaps: [], upcoming: [], avail: [], admins: [],
 };
 
@@ -78,9 +79,18 @@ async function q(p) { const { data, error } = await p; if (error) { toast(error.
 const chip = (txt, c) => `<span class="chip ${c}">${esc(txt)}</span>`;
 const seg = (key, cur, opts) => `<div class="seg" role="group">${opts.map(([v, l]) => `<button data-act="seg" data-k="${key}" data-v="${v}" aria-pressed="${cur === v}">${l}</button>`).join('')}</div>`;
 const mnav = (key, d) => `<div class="monthnav"><button class="iconbtn" data-act="mnav" data-k="${key}" data-v="-1" aria-label="Forrige måned">‹</button><h3>${fmtMonth(d)}</h3><button class="iconbtn" data-act="mnav" data-k="${key}" data-v="1" aria-label="Neste måned">›</button></div>`;
-const empOpts = (sel, role, blank = '', avail = new Set()) => (blank ? `<option value="">${blank}</option>` : '') +
-  S.emps.filter(e => e.active || e.id === sel).sort((a, b) => avail.has(b.id) - avail.has(a.id) || (b.position === role) - (a.position === role) || a.full_name.localeCompare(b.full_name))
-    .map(e => `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${avail.has(e.id) ? '✓ ' : ''}${esc(e.full_name)} · ${ROLE[e.position]}${avail.has(e.id) ? ' · tilgjengelig' : ''}</option>`).join('');
+const wishersOn = d => new Set(S.wishes.filter(w => w.date === d).map(w => w.employee_id));
+const empOpts = (sel, role, blank = '', avail = new Set(), off = new Set()) => (blank ? `<option value="">${blank}</option>` : '') +
+  S.emps.filter(e => e.active || e.id === sel).sort((a, b) => avail.has(b.id) - avail.has(a.id) || off.has(a.id) - off.has(b.id) || (b.position === role) - (a.position === role) || a.full_name.localeCompare(b.full_name))
+    .map(e => `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${avail.has(e.id) ? '✓ ' : off.has(e.id) ? '✱ ' : ''}${esc(e.full_name)} · ${ROLE[e.position]}${avail.has(e.id) ? ' · tilgjengelig' : off.has(e.id) ? ' · ønsker fri' : ''}</option>`).join('');
+// Vaktkoder lært fra vaktene som finnes (notat «Kode K3»): vanligste tid og rolle per kode
+async function shiftCodes() {
+  if (S.codes) return S.codes;
+  const rows = await q(sb.from('shifts').select('notes, role, start_time, end_time').like('notes', 'Kode %').limit(5000)), n = {};
+  for (const r of rows) { const c = r.notes.match(/^Kode (\S+)/)?.[1]?.toUpperCase(); if (!c) continue; const k = `${r.role}|${t5(r.start_time)}|${t5(r.end_time)}`; (n[c] ||= {})[k] = (n[c][k] || 0) + 1; }
+  S.codes = Object.fromEntries(Object.entries(n).map(([c, m]) => { const [role, start, end] = Object.entries(m).sort((a, b) => b[1] - a[1])[0][0].split('|'); return [c, { role, start, end }]; }));
+  return S.codes;
+}
 const roleOpts = sel => ROLES.map(r => `<option value="${r}" ${r === sel ? 'selected' : ''}>${ROLE[r]}</option>`).join('');
 
 // ---------- data ----------
@@ -120,7 +130,7 @@ async function pushOff() {
 async function loadAll() { return ADMIN ? loadAdmin() : loadEmployee(); }
 async function loadEmployee() {
   const uid = S.uid, y = new Date().getFullYear();
-  const [me, emps, wage, rules, notifs, abs, swaps, entries, mine, up, av] = await Promise.all([
+  const [me, emps, wage, rules, notifs, abs, swaps, entries, mine, up, av, wi] = await Promise.all([
     sb.from('employees').select('*').eq('id', uid).maybeSingle(),
     sb.from('employees').select('*').order('full_name'),
     sb.from('wages').select('*').eq('employee_id', uid).maybeSingle(),
@@ -132,6 +142,7 @@ async function loadEmployee() {
     sb.from('shifts').select('*').eq('employee_id', uid).eq('published', true).gte('date', `${y - 1}-01-01`).lte('date', ymd(addDays(new Date(), 120))).order('date').order('start_time'),
     sb.from('shifts').select('*').gte('date', today()).lte('date', in31()).order('date').order('start_time'),
     sb.from('availability').select('*').eq('employee_id', uid).gte('date', today()).order('date'),
+    sb.from('day_off_wishes').select('*').eq('employee_id', uid).gte('date', today()),
   ]);
   if (me.data?.active && me.data.must_change_pw) { S.me = me.data; S.mustPw = true; return; }
   S.mustPw = false;
@@ -142,7 +153,7 @@ async function loadEmployee() {
     toast(adm ? 'Dette er en administratorkonto. Logg inn i Peppes 307 Admin.' : 'Kontoen er ikke aktiv. Kontakt administrator.'); return;
   }
   Object.assign(S, { me: { ...me.data, is_admin: false }, emps: emps.data || [], wage: wage.data, rules: [], addons: rules.data || [], notifs: notifs.data || [],
-    abs: abs.data || [], swaps: swaps.data || [], entries: entries.data || [], myShifts: mine.data || [], upcoming: up.data || [], avail: av.data || [], mc: {}, ec: {} });
+    abs: abs.data || [], swaps: swaps.data || [], entries: entries.data || [], myShifts: mine.data || [], upcoming: up.data || [], avail: av.data || [], wishes: wi.data || [], mc: {}, ec: {} });
 }
 async function loadAdmin() {
   const uid = S.uid;
@@ -153,7 +164,7 @@ async function loadAdmin() {
     await sb.auth.signOut(); S.me = null;
     toast(prof.data ? 'Administratortilgangen din er deaktivert.' : 'Dette er ikke en administratorkonto. Bruk ansattappen Peppes 307.'); return;
   }
-  const [emps, w, rules, notifs, abs, swaps, up, pend, admins, av] = await Promise.all([
+  const [emps, w, rules, notifs, abs, swaps, up, pend, admins, av, wi] = await Promise.all([
     sb.from('employees').select('*').order('full_name'),
     sb.from('wages').select('*'),
     sb.from('shift_addons').select('*'),
@@ -164,8 +175,9 @@ async function loadAdmin() {
     sb.from('time_entries').select('id', { count: 'exact', head: true }).eq('status', 'registrert').not('clock_out', 'is', null),
     sb.from('admin_profiles').select('*').order('admin_nr'),
     sb.from('availability').select('*').gte('date', today()).order('date'),
+    sb.from('day_off_wishes').select('*').gte('date', today().slice(0, 8) + '01'),
   ]);
-  Object.assign(S, { me: { ...prof.data, full_name: prof.data.employee.full_name, is_admin: true }, emps: emps.data || [], rules: [], addons: rules.data || [], notifs: notifs.data || [],
+  Object.assign(S, { wishes: wi.data || [], me: { ...prof.data, full_name: prof.data.employee.full_name, is_admin: true }, emps: emps.data || [], rules: [], addons: rules.data || [], notifs: notifs.data || [],
     abs: abs.data || [], swaps: swaps.data || [], upcoming: up.data || [], pending: pend.count || 0, admins: admins.data || [], avail: av.data || [],
     wages: Object.fromEntries((w.data || []).map(x => [x.employee_id, x.hourly_rate])), entries: [], myShifts: [], mc: {}, ec: {} });
 }
@@ -262,8 +274,9 @@ function dayRow(ds, s, extra = '') {
 }
 
 async function vPlan() {
-  const head = `<header class="top"><div><div class="eyebrow">Avdeling 307</div><h1>Vaktplan</h1></div>${bell()}</header>` + seg('planSub', S.planSub, [['min', 'Min plan'], ['bemanning', 'Bemanning'], ['ekstra', 'Ekstravakter']]);
+  const head = `<header class="top"><div><div class="eyebrow">Avdeling 307</div><h1>Vaktplan</h1></div>${bell()}</header>` + seg('planSub', S.planSub, [['min', 'Min plan'], ['bemanning', 'Bemanning'], ['ekstra', 'Ekstra'], ['fri', 'Ønsket fri']]);
   if (S.planSub === 'ekstra') return head + vExtra();
+  if (S.planSub === 'fri') return head + await vWish();
   if (S.planSub === 'bemanning') {
     return head + `<div class="monthnav"><button class="iconbtn" data-act="dnav" data-v="-1" aria-label="Forrige dag">‹</button><div style="text-align:center"><h3>${fmtDay(S.day)}</h3>${S.day !== today() ? '<button class="btn ghost sm" data-act="dnav" data-v="0">Til i dag</button>' : '<div class="small muted">I dag</div>'}</div><button class="iconbtn" data-act="dnav" data-v="1" aria-label="Neste dag">›</button></div>` + await staffing(S.day);
   }
@@ -284,6 +297,19 @@ async function vPlan() {
     <h2>Dag for dag</h2><div class="list">${rows}</div>`;
 }
 
+async function vWish() {
+  const d0 = S.offMonth, days = new Date(d0.getFullYear(), d0.getMonth() + 1, 0).getDate(), lead = isoDow(d0) - 1, t = today();
+  const mine = new Set((await monthShifts(d0)).filter(s => s.employee_id === S.uid && s.published && live(s)).map(s => s.date));
+  const wished = new Set(S.wishes.map(w => w.date));
+  let cells = WD.map(w => `<div class="wd">${w}</div>`).join('') + '<span></span>'.repeat(lead);
+  for (let i = 1; i <= days; i++) {
+    const ds = ymd(new Date(d0.getFullYear(), d0.getMonth(), i)), on = wished.has(ds);
+    cells += `<button class="${on ? 'wish' : ''} ${mine.has(ds) ? 'work' : ''} ${ds < t ? 'out' : ''}" ${ds < t ? 'disabled' : ''} data-act="wish" data-d="${ds}" aria-pressed="${on}" aria-label="${fmtDay(ds)}${on ? ', ønsker fri' : ''}"><span class="n">${i}</span>${on ? '<span class="t">fri ✱</span>' : mine.has(ds) ? '<span class="t">vakt</span>' : ''}</button>`;
+  }
+  const n = [...wished].filter(x => x.startsWith(ymd(d0).slice(0, 7))).length;
+  return mnav('offMonth', S.offMonth) + `<div class="cal">${cells}</div>
+  <p class="note">Trykk på dagene du ønsker fri (${n} valgt i ${fmtMonth(d0).toLowerCase()}). Leder ser ønskene når vaktplanen lages, men det er ingen garanti for fri. Bare du og administrator ser dette.</p>`;
+}
 function vExtra() {
   const t = today(), mineDates = new Set(S.myShifts.filter(live).map(s => s.date));
   const open = openShifts(S.upcoming).filter(s => s.employee_id !== S.uid && !mineDates.has(s.date));
@@ -448,7 +474,7 @@ async function aPlan() {
     <p class="note" style="margin-bottom:8px">${all.length} vakter · ${unpub ? `${unpub} upubliserte (stiplet) er bare synlige for administrator` : 'alt er publisert'}</p>`;
   for (let i = 1; i <= days; i++) {
     const ds = ymd(new Date(d0.getFullYear(), d0.getMonth(), i)), xs = all.filter(s => s.date === ds).sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role) || byStart(a, b));
-    html += `<div class="role-h" style="justify-content:space-between;text-transform:none;letter-spacing:0;font-size:14px;color:var(--ink)"><button class="btn ghost sm" style="padding:0" data-act="day" data-d="${ds}">${fmtDay(ds, { weekday: 'long', day: 'numeric', month: 'short' })}</button><button class="btn ghost sm" data-act="editShift" data-date="${ds}" aria-label="Ny vakt ${fmtDay(ds)}">+ Vakt</button></div>
+    html += `<div class="role-h" style="justify-content:space-between;text-transform:none;letter-spacing:0;font-size:14px;color:var(--ink)"><button class="btn ghost sm" style="padding:0" data-act="day" data-d="${ds}">${fmtDay(ds, { weekday: 'long', day: 'numeric', month: 'short' })}</button><button class="btn ghost sm" data-act="editShift" data-date="${ds}" aria-label="Ny vakt ${fmtDay(ds)}">+ Vakt</button></div>${(w => w.length ? `<p class="small" style="margin:-2px 0 6px 4px;color:var(--amber)">✱ Ønsker fri: ${w.map(id => esc(firstName(name(id)))).join(', ')}</p>` : '')([...wishersOn(ds)])}
       <div class="list">${xs.map(s => { const [l, c] = status(s, xs); return `<button class="row ${s.published ? '' : 'unpub'}" data-act="editShift" data-id="${s.id}"><span class="dot ${s.role}"></span><div class="grow"><b class="${live(s) ? '' : 'strike'}">${esc(name(s.employee_id))}</b><div class="small muted num">${plan(s)} · ${ROLE[s.role]}${s.break_min ? ` · pause ${s.break_min} min` : ''}</div></div>${chip(l, c)}</button>`; }).join('') || '<div class="empty small">Ingen vakter</div>'}</div>`;
   }
   return html;
@@ -599,7 +625,9 @@ async function sheetShift(id, date, kind = 'ordinar') {
   return sheetHead(s ? 'Rediger vakt' : kind === 'ekstra' ? 'Ekstra person' : 'Ny vakt') + `<form data-form="shift"><input type="hidden" name="id" value="${s?.id || ''}"><input type="hidden" name="kind" value="${s?.kind || kind}">
   ${s && !s.published ? '<p class="chip amber" style="margin-bottom:12px">Ikke publisert</p>' : ''}
   ${s && s.status !== 'aktiv' ? `<p class="card small" style="margin-bottom:12px">${status(s, S.upcoming.concat(S.mc[mkey(parseYmd(s.date))] || []))[0]}${a ? ' · meldt ' + new Date(a.created_at).toLocaleString('nb-NO', { dateStyle: 'short', timeStyle: 'short' }) + (a.note ? ' · «' + esc(a.note) + '»' : '') : ''}</p>` : ''}
-  ${field('Ansatt', `<select name="emp" data-act-change="empRole">${empOpts(s?.employee_id, s?.role, 'Ubesatt')}</select>`)}
+  ${await (async () => { const codes = await shiftCodes(), cur = s?.notes?.match(/^Kode (\S+)/)?.[1] || ''; return field('Vaktkode (fyller inn tid og rolle)', `<input name="code" list="codelist" value="${esc(cur)}" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="F.eks. K3" data-act-input="code"><datalist id="codelist">${Object.entries(codes).sort().map(([c, x]) => `<option value="${esc(c)}">${x.start}–${x.end} · ${ROLE[x.role]}</option>`).join('')}</datalist>`); })()}
+  ${field('Ansatt', `<select name="emp" data-act-change="empRole">${empOpts(s?.employee_id, s?.role, 'Ubesatt', new Set(), wishersOn(d))}</select>`)}
+  ${s?.employee_id && wishersOn(d).has(s.employee_id) ? `<p class="chip amber" style="margin:-4px 0 12px">✱ ${esc(firstName(name(s.employee_id)))} har ønsket fri denne dagen</p>` : ''}
   <div class="grid2">${field('Dato', `<input type="date" name="date" value="${d}" required>`)}${field('Rolle', `<select name="role">${roleOpts(s?.role || 'servitor')}</select>`)}</div>
   <div class="grid2">${field('Start', `<input type="time" name="start" value="${t5(s?.start_time) || '16:00'}" required>`)}${field('Slutt', `<input type="time" name="end" value="${t5(s?.end_time) || '22:00'}" required>`)}</div>
   ${field('Pause (minutter)', `<input type="number" name="break" min="0" max="240" value="${s?.break_min ?? 0}" inputmode="numeric">`)}
@@ -626,7 +654,7 @@ async function sheetShift(id, date, kind = 'ordinar') {
 function sheetCover(id) {
   const s = S.upcoming.find(x => x.id === id) || Object.values(S.mc).flat().find(x => x.id === id);
   return sheetHead('Hvem overtar?') + `<form data-form="cover"><input type="hidden" name="id" value="${id}">${s ? `<div class="card" style="margin-bottom:14px"><b>${fmtDay(s.date)}</b><div class="muted">${plan(s)} · ${ROLE[s.role]} · opprinnelig ${esc(name(s.employee_id))}</div></div>` : ''}
-  ${field('Ansatt', `<select name="emp" required>${empOpts(S.coverEmp || null, s?.role, 'Velg ansatt', new Set(S.avail.filter(a => a.date === s?.date).map(a => a.employee_id)))}</select>`)}<p class="note" style="margin:-4px 0 12px">✓ = har meldt seg tilgjengelig denne dagen.</p><button class="btn wide">Registrer</button></form>`;
+  ${field('Ansatt', `<select name="emp" required>${empOpts(S.coverEmp || null, s?.role, 'Velg ansatt', new Set(S.avail.filter(a => a.date === s?.date).map(a => a.employee_id)), wishersOn(s?.date))}</select>`)}<p class="note" style="margin:-4px 0 12px">✓ = har meldt seg tilgjengelig denne dagen.</p><button class="btn wide">Registrer</button></form>`;
 }
 function sheetSwapDecide(id) {
   const r = S.swaps.find(x => x.id === id);
@@ -718,6 +746,11 @@ const A = {
   adminActive: async d => {
     if (d.v === '0' && !confirm('Deaktivere administratortilgangen? Personens ansattkonto beholdes.')) return;
     await fn({ action: 'set_admin_active', admin_id: d.id, active: d.v === '1' }); closeSheet(); toast(d.v === '1' ? 'Administratortilgang aktivert' : 'Administratortilgang deaktivert'); await refresh();
+  },
+  wish: async d => {
+    const w = S.wishes.find(x => x.date === d.d);
+    await q(w ? sb.from('day_off_wishes').delete().eq('id', w.id) : sb.from('day_off_wishes').insert({ date: d.d }));
+    await refresh();
   },
   avail: async d => {
     const a = S.avail.find(x => x.date === d.d);
@@ -839,7 +872,9 @@ const F = {
   },
   shift: async f => {
     const id = f.get('id');
-    const row = { employee_id: f.get('emp') || null, date: f.get('date'), start_time: f.get('start'), end_time: f.get('end'), role: f.get('role'), break_min: +f.get('break') || 0, notes: f.get('notes') || null };
+    const code = (f.get('code') || '').trim().toUpperCase(), rest = (f.get('notes') || '').replace(/^Kode \S+\s*·?\s*/, '').trim();
+    const row = { employee_id: f.get('emp') || null, date: f.get('date'), start_time: f.get('start'), end_time: f.get('end'), role: f.get('role'), break_min: +f.get('break') || 0, notes: [code && 'Kode ' + code, rest].filter(Boolean).join(' · ') || null };
+    S.codes = null;
     if (id) { await q(sb.from('shifts').update(row).eq('id', id)); toast('Vakten er lagret'); }
     else {
       const days = f.getAll('repeat').map(Number); let dates = [row.date];
@@ -941,6 +976,11 @@ document.addEventListener('change', ev => {
   if (ev.target.dataset.actChange !== 'empRole') return;
   const e = S.emps.find(x => x.id === ev.target.value), role = ev.target.form.role;
   if (e && role) role.value = e.position;
+});
+document.addEventListener('input', ev => {
+  if (ev.target.dataset.actInput !== 'code' || !S.codes) return;
+  const x = S.codes[ev.target.value.trim().toUpperCase()], f = ev.target.form;
+  if (x) { f.start.value = x.start; f.end.value = x.end; f.role.value = x.role; }
 });
 document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && !$('#sheet').hidden) closeSheet(); });
 setInterval(() => { const el = $('#elapsed'), e = S.me && openEntry(); if (el && e) el.textContent = hmin(Math.round((Date.now() - new Date(e.clock_in)) / 60000)); }, 30000);
