@@ -34,6 +34,8 @@ Begge bruker samme kode (`docs/app.js`, modus styres av `<html data-app="admin">
 
 **Administratoridentiteter** (`admin_profiles`): egen innloggingskonto per administrator, koblet til personens ansattrad. `is_admin()` er sann bare for en aktiv administratorprofil – en ansattinnlogging gir aldri adminrettigheter, og ingen kan skrive til `admin_profiles` via API-et. Profiler opprettes/deaktiveres/får nytt passord kun via edge-funksjonen `admin-users` av en aktiv hovedadministrator; Admin-ID lages automatisk (`next_admin_nr()`). Deaktivering stenger admininnloggingen uten å røre ansattkontoen. Alle endringer loggføres i `audit_log` med utfører (Admin-ID vises i endringsloggen). Feltet `level` (hoved / vaktplan / lønn) er forberedt for flere administratornivåer; i dag har alle full tilgang, og bare hovedadministrator kan styre administratortilgang.
 
+**Tillegg per vakt** (`shift_addons`): det finnes ingen faste kvelds- eller helgetillegg. Administrator legger tillegg (kr per time, fast beløp eller % av timelønn) på enkeltvakter, f.eks. 1. januar og 17. mai – eventuelt på alle vakter samme dag. Kun den ansatte selv og admin ser dem, og de følger med hvis noen overtar vakten.
+
 **Ekstravakter** (`availability`): ansatte melder seg tilgjengelige for dager eller ledige vakter; administrator får varsel og ser dem i Bemanning og når en erstatter velges.
 
 ## Ansatte og innlogging

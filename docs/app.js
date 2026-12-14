@@ -1,5 +1,5 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.1/+esm';
-import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift, itemFromEntry, workedMin, computePay } from './calc.js?v=14';
+import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift as _itemS, itemFromEntry as _itemE, workedMin, computePay } from './calc.js?v=15';
 
 // Offentlig nøkkel: all tilgang styres av databasereglene (RLS), ikke av appen
 // Samme kode og database, to apper: ansattappen (/) og administratorappen (/admin/, <html data-app="admin">)
@@ -9,13 +9,19 @@ const sb = createClient('https://mvmoyjxjpuvureatjsrd.supabase.co', 'sb_publisha
 const authEmail = nr => `ansatt${nr}@peppes307.invalid`; // samme som i supabase/functions/admin-users
 const adminEmail = id => `${id.trim().toLowerCase()}@admin.peppes307.invalid`;
 
+// Vakter og timer bærer med seg tilleggene administrator har lagt på vakten, så all lønnsberegning tar dem med
+const extras = sid => (S.addons || []).filter(a => a.shift_id === sid);
+const itemFromShift = s => ({ ..._itemS(s), extras: extras(s.id) });
+const itemFromEntry = e => { const i = _itemE(e); if (i) i.extras = extras(e.shift_id); return i; };
+const ADDON = { kr_t: 'kr per time', fast: 'fast beløp', prosent: '% av timelønn' };
+const addonTxt = a => a.kind === 'fast' ? kr(a.amount) : a.kind === 'prosent' ? `${nf1.format(a.amount)} % av timelønn` : `${kr(a.amount)}/t`;
 const ROLES = ['sjafor', 'kokk', 'servitor'];
 const ROLE = { sjafor: 'Sjåfør', kokk: 'Kokk', servitor: 'Servitør' };
 const ROLE_PL = { sjafor: 'Sjåfører', kokk: 'Kokker', servitor: 'Servitører' };
 const ABS = { syk: 'Syk', kan_ikke: 'Kan ikke møte', annet: 'Annet fravær' };
 const TE = { registrert: ['Til godkjenning', 'amber'], godkjent: ['Godkjent', 'green'], korrigert: ['Korrigert', 'blue'] };
 const WD = ['Man', 'Tir', 'Ons', 'Tor', 'Fre', 'Lør', 'Søn'];
-const TABLES = { shifts: 'Vakt', time_entries: 'Timer', absences: 'Fravær', swap_requests: 'Vaktbytte', employees: 'Ansatt', wages: 'Timelønn', pay_rules: 'Lønnsregel', admin_profiles: 'Administratorprofil', availability: 'Ekstravakt', tilgang: 'Tilgang' };
+const TABLES = { shifts: 'Vakt', time_entries: 'Timer', absences: 'Fravær', swap_requests: 'Vaktbytte', employees: 'Ansatt', wages: 'Timelønn', pay_rules: 'Lønnsregel', shift_addons: 'Tillegg', admin_profiles: 'Administratorprofil', availability: 'Ekstravakt', tilgang: 'Tilgang' };
 const LEVEL = { hoved: 'Hovedadministrator', vaktplan: 'Vaktplanansvarlig', lonn: 'Lønnsansvarlig' };
 
 const S = {
@@ -97,7 +103,7 @@ async function loadEmployee() {
     sb.from('employees').select('*').eq('id', uid).maybeSingle(),
     sb.from('employees').select('*').order('full_name'),
     sb.from('wages').select('*').eq('employee_id', uid).maybeSingle(),
-    sb.from('pay_rules').select('*').order('created_at'),
+    sb.from('shift_addons').select('*'),
     sb.from('notifications').select('*').eq('user_id', uid).order('created_at', { ascending: false }).limit(60),
     sb.from('absences').select('*, shift:shifts(*)').order('created_at', { ascending: false }).limit(300),
     sb.from('swap_requests').select('*, shift:shifts(*)').order('created_at', { ascending: false }).limit(200),
@@ -112,7 +118,7 @@ async function loadEmployee() {
     await sb.auth.signOut(); S.me = null;
     toast(adm ? 'Dette er en administratorkonto. Logg inn i Peppes 307 Admin.' : 'Kontoen er ikke aktiv. Kontakt administrator.'); return;
   }
-  Object.assign(S, { me: { ...me.data, is_admin: false }, emps: emps.data || [], wage: wage.data, rules: rules.data || [], notifs: notifs.data || [],
+  Object.assign(S, { me: { ...me.data, is_admin: false }, emps: emps.data || [], wage: wage.data, rules: [], addons: rules.data || [], notifs: notifs.data || [],
     abs: abs.data || [], swaps: swaps.data || [], entries: entries.data || [], myShifts: mine.data || [], upcoming: up.data || [], avail: av.data || [], mc: {}, ec: {} });
 }
 async function loadAdmin() {
@@ -125,7 +131,7 @@ async function loadAdmin() {
   const [emps, w, rules, notifs, abs, swaps, up, pend, admins, av] = await Promise.all([
     sb.from('employees').select('*').order('full_name'),
     sb.from('wages').select('*'),
-    sb.from('pay_rules').select('*').order('created_at'),
+    sb.from('shift_addons').select('*'),
     sb.from('notifications').select('*').eq('user_id', uid).order('created_at', { ascending: false }).limit(60),
     sb.from('absences').select('*, shift:shifts(*)').order('created_at', { ascending: false }).limit(300),
     sb.from('swap_requests').select('*, shift:shifts(*)').order('created_at', { ascending: false }).limit(200),
@@ -134,7 +140,7 @@ async function loadAdmin() {
     sb.from('admin_profiles').select('*').order('admin_nr'),
     sb.from('availability').select('*').gte('date', today()).order('date'),
   ]);
-  Object.assign(S, { me: { ...prof.data, full_name: prof.data.employee.full_name, is_admin: true }, emps: emps.data || [], rules: rules.data || [], notifs: notifs.data || [],
+  Object.assign(S, { me: { ...prof.data, full_name: prof.data.employee.full_name, is_admin: true }, emps: emps.data || [], rules: [], addons: rules.data || [], notifs: notifs.data || [],
     abs: abs.data || [], swaps: swaps.data || [], upcoming: up.data || [], pending: pend.count || 0, admins: admins.data || [], avail: av.data || [],
     wages: Object.fromEntries((w.data || []).map(x => [x.employee_id, x.hourly_rate])), entries: [], myShifts: [], mc: {}, ec: {} });
 }
@@ -389,7 +395,7 @@ async function aStaff() {
 const aPlanV = async () => ahead('Vaktplan') + await aPlan();
 const aEmpsV = async () => ahead('Ansatte') + await aEmps();
 async function aPay() {
-  return ahead('Timer og lønn') + seg('paySub', S.paySub, [['timer', 'Timer og lønn'], ['tillegg', 'Lønnsinnstillinger']]) + await (S.paySub === 'tillegg' ? aRules() : aTimer());
+  return ahead('Timer og lønn') + await aTimer() + `<p class="note">Tillegg for spesielle dager (f.eks. 1. januar og 17. mai) legges på den enkelte vakten: Vaktplan → trykk på vakten → Tillegg.</p>`;
 }
 async function aMore() {
   const body = S.moreSub === 'admins' ? aAdmins() : S.moreSub === 'konto' ? aAccount() : await aLog();
@@ -451,11 +457,6 @@ async function aTimer() {
   ${ready.length ? `<button class="btn wide" style="margin-bottom:10px" data-act="approveAll">Godkjenn alle ${ready.length} fullførte</button>` : ''}
   <div class="list">${list.map(e => `<button class="row" data-act="entryAdmin" data-id="${e.id}"><div class="grow"><b>${esc(name(e.employee_id))}</b><div class="small muted num">${fmtDay(e.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${e.planned_start ? `plan ${t5(e.planned_start)}–${t5(e.planned_end)} · ` : ''}${e.auto ? 'fra vaktplan' : 'faktisk'} ${hm(new Date(e.clock_in))}–${e.clock_out ? hm(new Date(e.clock_out)) : 'pågår'}</div></div><div style="text-align:right"><b class="num">${done(e) ? hmin(workedMin(itemFromEntry(e))) : '–'}</b><div>${chip(...TE[e.status])}</div></div></button>`).join('') || '<div class="empty small">Ingen registreringer</div>'}</div>`;
 }
-async function aRules() {
-  const desc = r => r.kind === 'tid' ? `${kr(r.amount)}/t · ${r.weekdays.length === 7 ? 'alle dager' : r.weekdays.map(i => WD[i - 1]).join(', ')} · ${t5(r.from_time)}–${t5(r.to_time)}` : `${r.amount} % over ${r.threshold_hours} t per ${r.period}`;
-  return `<div class="btns" style="margin-bottom:12px"><button class="btn" data-act="rule">+ Nytt tillegg</button></div><div class="list">${S.rules.map(r => `<button class="row" data-act="rule" data-id="${r.id}"><div class="grow"><b class="${r.active ? '' : 'strike'}">${esc(r.name)}</b><div class="small muted">${desc(r)}${r.role ? ' · kun ' + ROLE[r.role] : ''}${r.employee_id ? ' · kun ' + esc(name(r.employee_id)) : ''}</div></div>${r.active ? chip('Aktiv', 'green') : chip('Av', 'grey')}</button>`).join('') || '<div class="empty small">Ingen tillegg er konfigurert</div>'}</div>
-  <p class="note">Tillegg beregnes automatisk ut fra registrert arbeidstid. Kveldstillegg gjelder minuttene innenfor tidsrommet; overtid gjelder timer over grensen per dag eller uke.</p>`;
-}
 async function aLog() {
   const rows = await q(sb.from('audit_log').select('*').order('at', { ascending: false }).limit(150));
   return `<div class="list">${rows.map(r => {
@@ -511,7 +512,7 @@ async function sheetDay(ds) {
   let html = sheetHead(fmtDay(ds));
   if (!ADMIN) html += mine.length ? mine.map(s => {
     const [l, c] = status(s, all), a = absFor(s.id);
-    return `<div class="card" style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;align-items:center"><div><div class="muted small">Din vakt</div><div style="font-size:24px;font-weight:700" class="num">${plan(s)}</div><div>${ROLE[s.role]}${s.break_min ? ` · pause ${s.break_min} min` : ''}</div></div>${chip(l, c)}</div>${s.notes ? `<p class="small muted" style="margin-top:6px">${esc(s.notes)}</p>` : ''}${a ? `<p class="small muted" style="margin-top:6px">Fravær meldt (${ABS[a.type]}) · ${a.status === 'mottatt' ? 'mottatt av leder' : 'venter på leder'}</p>` : ''}
+    return `<div class="card" style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;align-items:center"><div><div class="muted small">Din vakt</div><div style="font-size:24px;font-weight:700" class="num">${plan(s)}</div><div>${ROLE[s.role]}${s.break_min ? ` · pause ${s.break_min} min` : ''}</div></div>${chip(l, c)}</div>${s.notes ? `<p class="small muted" style="margin-top:6px">${esc(s.notes)}</p>` : ''}${extras(s.id).map(x => `<p style="margin-top:6px">${chip('+ ' + x.name + ': ' + addonTxt(x), 'green')}</p>`).join('')}${a ? `<p class="small muted" style="margin-top:6px">Fravær meldt (${ABS[a.type]}) · ${a.status === 'mottatt' ? 'mottatt av leder' : 'venter på leder'}</p>` : ''}
     ${live(s) && ds >= today() ? `<div class="btns" style="margin-top:12px"><button class="btn sm sec" data-act="absence" data-id="${s.id}">Meld fravær</button><button class="btn sm sec" data-act="swap" data-id="${s.id}">Be om vaktbytte</button></div>` : ''}
     ${live(s) && ds <= today() && !ent.some(e => e.shift_id === s.id) ? `<button class="btn sm" style="margin-top:10px" data-act="entry" data-shift="${s.id}">Registrer timer</button>` : ''}</div>`;
   }).join('') : `<div class="card" style="margin-bottom:10px"><b>Du har fri</b></div>`;
@@ -578,7 +579,15 @@ async function sheetShift(id, date, kind = 'ordinar') {
     ${a ? `<button class="btn sm sec" data-act="delAbs" data-id="${a.id}">Angre fravær</button>` : ''}
     ${s.status !== 'avlyst' ? `<button class="btn sm sec" data-act="cancelShift" data-id="${s.id}">Avlys</button>` : `<button class="btn sm sec" data-act="reactivate" data-id="${s.id}">Gjenopprett</button>`}
     <button class="btn sm danger" data-act="delShift" data-id="${s.id}">Slett</button></div>
-    <p class="note">Ved fravær og bytter beholdes den opprinnelige vakten i historikken. Registrerte timer påvirkes ikke av endringer i vaktplanen.</p>` : ''}`;
+    <p class="note">Ved fravær og bytter beholdes den opprinnelige vakten i historikken. Registrerte timer påvirkes ikke av endringer i vaktplanen.</p>
+    <h3 style="margin:20px 0 8px">Tillegg på denne vakten</h3>
+    <div class="list" style="margin-bottom:10px">${extras(s.id).map(a => `<div class="row"><div class="grow"><b>${esc(a.name)}</b><div class="small muted">${addonTxt(a)}</div></div><button class="btn sm sec" data-act="delAddon" data-id="${a.id}">Fjern</button></div>`).join('') || '<div class="empty small">Ingen tillegg</div>'}</div>
+    <form data-form="addon"><input type="hidden" name="shift" value="${s.id}">
+    ${field('Navn på tillegget', `<input name="name" required maxlength="60" value="${/-01-01$|-05-17$|-12-2[456]$|-12-31$/.test(s.date) ? 'Helligdagstillegg' : ''}" placeholder="F.eks. Helligdagstillegg">`)}
+    <div class="grid2">${field('Type', `<select name="kind">${Object.entries(ADDON).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>`)}${field('Beløp / prosent', '<input type="number" name="amount" min="0" step="0.01" inputmode="decimal" required>')}</div>
+    <label class="check" style="border:0"><input type="checkbox" name="allday">Legg på alle vakter ${esc(fmtDay(s.date, { day: 'numeric', month: 'long' }))}</label>
+    <button class="btn sec wide">Legg til tillegg</button></form>
+    <p class="note">Tillegget er bare synlig for den ansatte og administrator, og følger med hvis noen andre overtar vakten.</p>` : ''}`;
 }
 function sheetCover(id) {
   const s = S.upcoming.find(x => x.id === id) || Object.values(S.mc).flat().find(x => x.id === id);
@@ -623,18 +632,6 @@ function sheetAdminProfile(id) {
   return sheetHead(esc(a.admin_nr)) + `<div class="card" style="margin-bottom:14px"><div class="kv"><span>Person</span><b>${esc(name(a.employee_id))}</b></div><div class="kv"><span>Nivå</span><b>${LEVEL[a.level]}</b></div><div class="kv"><span>Status</span><b>${a.active ? 'Aktiv' : 'Deaktivert'}</b></div><div class="kv"><span>Opprettet</span><b>${new Date(a.created_at).toLocaleDateString('nb-NO')}${a.created_by ? ' av ' + esc(actorName(a.created_by)) : ''}</b></div></div>
   ${boss ? `<h3 style="margin-bottom:8px">Nytt administratorpassord</h3><form data-form="adminPw" class="btns"><input type="hidden" name="id" value="${id}"><input name="pw" type="text" minlength="10" required placeholder="Minst 10 tegn" autocomplete="off" style="flex:1"><button class="btn sec">Sett</button></form>
   ${self ? '' : `<button class="btn ${a.active ? 'danger' : 'sec'} wide" style="margin-top:14px" data-act="adminActive" data-id="${id}" data-v="${a.active ? 0 : 1}">${a.active ? 'Deaktiver administratortilgang' : 'Aktiver administratortilgang'}</button><p class="note">Ansattkontoen til personen påvirkes ikke.</p>`}` : '<p class="note">Kun hovedadministrator kan endre administratortilgang.</p>'}`;
-}
-function sheetRule(id) {
-  const r = id ? S.rules.find(x => x.id === id) : { kind: 'tid', weekdays: [1, 2, 3, 4, 5, 6, 7], active: true, amount: '' };
-  return sheetHead(id ? 'Rediger tillegg' : 'Nytt tillegg') + `<form data-form="rule"><input type="hidden" name="id" value="${id || ''}">
-  ${field('Navn', `<input name="name" required value="${esc(r.name)}" placeholder="F.eks. Kveldstillegg">`)}
-  <div class="grid2">${field('Type', `<select name="kind"><option value="tid" ${r.kind === 'tid' ? 'selected' : ''}>Tidstillegg (kr/t)</option><option value="overtid" ${r.kind === 'overtid' ? 'selected' : ''}>Overtid (%)</option></select>`)}${field('Sats (kr/t eller %)', `<input type="number" name="amount" min="0" step="0.01" required value="${r.amount}">`)}</div>
-  <div class="f"><span class="small muted" style="display:block;margin:0 0 6px 4px">Gjelder dager (tidstillegg)</span><div class="days7">${WD.map((w, i) => `<label>${w}<input type="checkbox" name="wd" value="${i + 1}" ${r.weekdays.includes(i + 1) ? 'checked' : ''}></label>`).join('')}</div></div>
-  <div class="grid2">${field('Fra kl. (tidstillegg)', `<input type="time" name="from" value="${t5(r.from_time) || '00:00'}">`)}${field('Til kl. (00:00 = midnatt)', `<input type="time" name="to" value="${t5(r.to_time) || '00:00'}">`)}</div>
-  <div class="grid2">${field('Overtid over (timer)', `<input type="number" name="thr" min="0" step="0.25" value="${r.threshold_hours ?? ''}">`)}${field('Per', `<select name="period"><option value="dag" ${r.period !== 'uke' ? 'selected' : ''}>Dag</option><option value="uke" ${r.period === 'uke' ? 'selected' : ''}>Uke</option></select>`)}</div>
-  <div class="grid2">${field('Kun rolle', `<select name="role"><option value="">Alle roller</option>${ROLES.map(x => `<option value="${x}" ${r.role === x ? 'selected' : ''}>${ROLE[x]}</option>`).join('')}</select>`)}${field('Kun ansatt', `<select name="emp">${empOpts(r.employee_id, null, 'Alle ansatte')}</select>`)}</div>
-  <label class="check" style="border:0"><input type="checkbox" name="active" ${r.active ? 'checked' : ''}>Aktiv</label>
-  <button class="btn wide">Lagre</button></form>${id ? `<button class="btn danger wide" style="margin-top:8px" data-act="delRule" data-id="${id}">Slett tillegg</button>` : ''}`;
 }
 async function sheetEntryAdmin(id) {
   const e = Object.values(S.ec).flat().find(x => x.id === id) || await q(sb.from('time_entries').select('*').eq('id', id).single());
@@ -716,7 +713,6 @@ const A = {
   editShift: d => openSheet(() => sheetShift(d.id, d.date, d.kind)),
   swapDecide: d => openSheet(() => sheetSwapDecide(d.id)),
   emp: d => openSheet(() => sheetEmp(d.id)),
-  rule: d => openSheet(() => sheetRule(d.id)),
   copy: () => openSheet(sheetCopy),
   password: () => openSheet(sheetPassword),
   logout: async () => { await sb.auth.signOut(); },
@@ -759,7 +755,7 @@ const A = {
     if (d.v === '0' && !confirm('Deaktivere den ansatte? Personen kan ikke lenger logge inn. Historikken beholdes.')) return;
     await fn({ action: 'set_active', id: d.id, active: d.v === '1' }); closeSheet(); toast(d.v === '1' ? 'Aktivert' : 'Deaktivert'); await refresh();
   },
-  delRule: async d => { if (!confirm('Slette tillegget?')) return; await q(sb.from('pay_rules').delete().eq('id', d.id)); closeSheet(); await refresh(); },
+  delAddon: async d => { await q(sb.from('shift_addons').delete().eq('id', d.id)); toast('Tillegget er fjernet'); await refresh(); if (S.sheetFn) await renderSheet(); },
 };
 async function fn(body) {
   const { data, error } = await sb.functions.invoke('admin-users', { body });
@@ -850,13 +846,13 @@ const F = {
     closeSheet(); toast('Innlogging opprettet'); await refresh();
   },
   resetpw: async f => { await fn({ action: 'reset_password', id: f.get('id'), password: f.get('pw') }); toast('Nytt passord er satt'); closeSheet(); },
-  rule: async f => {
-    const row = { name: f.get('name').trim(), kind: f.get('kind'), amount: +f.get('amount'), weekdays: f.getAll('wd').map(Number), from_time: f.get('from') || null, to_time: f.get('to') || null,
-      threshold_hours: f.get('thr') === '' ? null : +f.get('thr'), period: f.get('period'), role: f.get('role') || null, employee_id: f.get('emp') || null, active: !!f.get('active') };
-    if (row.kind === 'overtid' && row.threshold_hours == null) return toast('Overtid trenger en grense i timer');
-    if (row.kind === 'tid' && !row.weekdays.length) return toast('Velg minst én dag');
-    const id = f.get('id');
-    await q(id ? sb.from('pay_rules').update(row).eq('id', id) : sb.from('pay_rules').insert(row)); closeSheet(); toast('Lagret'); await refresh();
+  addon: async f => {
+    const sid = f.get('shift'), row = { name: f.get('name').trim(), kind: f.get('kind'), amount: +f.get('amount') };
+    if (!row.name || !(row.amount > 0)) return toast('Fyll inn navn og beløp');
+    let ids = [sid];
+    if (f.get('allday')) { const s = Object.values(S.mc).flat().concat(S.upcoming).find(x => x.id === sid) || await q(sb.from('shifts').select('*').eq('id', sid).single()); ids = [...new Set((await monthShifts(parseYmd(s.date))).filter(x => x.date === s.date && live(x) && x.employee_id).map(x => x.id))]; }
+    await q(sb.from('shift_addons').insert(ids.map(shift_id => ({ shift_id, ...row }))));
+    toast(ids.length > 1 ? `Tillegg lagt på ${ids.length} vakter` : 'Tillegget er lagt til'); await refresh(); if (S.sheetFn) await renderSheet();
   },
   entryAdmin: async (f, sub) => {
     const [ci, co] = interval(f.get('date'), f.get('start'), f.get('end'));

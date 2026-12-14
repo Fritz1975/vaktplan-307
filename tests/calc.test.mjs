@@ -45,3 +45,15 @@ assert.equal(p.addons.find(a => a.name === 'Overtid').amount, 40);
 // Uten timelønn
 assert.equal(computePay(items, null).total, 0);
 console.log('calc: alle tester bestått');
+// Tillegg på enkeltvakter: 6 t à 200 kr; kr/t 50 → 300, fast 500, 100 % → 1200
+{
+  const it = { start: new Date(2027, 0, 1, 16), end: new Date(2027, 0, 1, 22), breakMin: 0, role: 'kokk', date: '2027-01-01' };
+  const p = computePay([{ ...it, extras: [{ name: 'Helligdag', kind: 'kr_t', amount: 50 }, { name: 'Nyttår', kind: 'fast', amount: 500 }, { name: 'Dobbel lønn', kind: 'prosent', amount: 100 }] }], 200);
+  assert.equal(p.base, 1200);
+  assert.deepEqual(p.addons, [{ name: 'Helligdag', amount: 300 }, { name: 'Nyttår', amount: 500 }, { name: 'Dobbel lønn', amount: 1200 }]);
+  assert.equal(p.total, 3200);
+  // Samme navn på to vakter summeres; vakt uten tillegg gir ingenting ekstra
+  const q = computePay([{ ...it, extras: [{ name: 'Helligdag', kind: 'fast', amount: 100 }] }, { ...it, extras: [{ name: 'Helligdag', kind: 'fast', amount: 100 }] }, it], 200);
+  assert.deepEqual(q.addons, [{ name: 'Helligdag', amount: 200 }]);
+  console.log('calc: tillegg per vakt OK');
+}

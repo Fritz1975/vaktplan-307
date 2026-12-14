@@ -61,7 +61,8 @@ export function computePay(items, rate, rules = [], empId = null) {
     // shortcut: pausen trekkes forholdsmessig fra tilleggsvinduene, siden vi ikke vet når pausen ble tatt
     const f = raw > 0 ? w / raw : 0;
     for (const r of live) if (r.kind === 'tid' && r.from_time && r.to_time && (!r.role || r.role === it.role))
-      bump(r.name, windowMin(it, r) * f / 60 * Number(r.amount));
+      bump(r.name, windowMin(it, r) * f / 60 * Number(r.amount));    // Tillegg lagt på denne vakten av administrator: kr per time, fast beløp eller % av timelønn
+    for (const x of it.extras || []) bump(x.name, x.kind === 'fast' ? Number(x.amount) : x.kind === 'prosent' ? w / 60 * rate * Number(x.amount) / 100 : w / 60 * Number(x.amount));
   }
   for (const r of live) if (r.kind === 'overtid' && r.threshold_hours != null) {
     // shortcut: overtid regnes innenfor perioden som beregnes (uke som deles av et månedsskifte telles per del)
