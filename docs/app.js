@@ -1,5 +1,5 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.1/+esm';
-import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift, itemFromEntry, workedMin, computePay } from './calc.js?v=10';
+import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift, itemFromEntry, workedMin, computePay } from './calc.js?v=11';
 
 // Offentlig nøkkel: all tilgang styres av databasereglene (RLS), ikke av appen
 const sb = createClient('https://mvmoyjxjpuvureatjsrd.supabase.co', 'sb_publishable_Kw_i_51gQMALKVI_YU85gw_1hBEWu2j');
@@ -777,7 +777,16 @@ function subscribe() {
     clearTimeout(rt); rt = setTimeout(refresh, 400);
   }).subscribe();
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S.me) refresh(); });
+// Ny versjon publisert? Last inn på nytt (unngår at iPhone viser en gammel lagret kopi)
+const APP_V = new URL(import.meta.url).searchParams.get('v');
+async function checkUpdate() {
+  try {
+    const v = (await (await fetch('./index.html?nc=' + Date.now(), { cache: 'no-store' })).text()).match(/app\.js\?v=(\d+)/)?.[1];
+    if (v && APP_V && v !== APP_V) location.replace(location.pathname + '?v=' + v);
+  } catch { }
+}
+checkUpdate();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { checkUpdate(); if (S.me) refresh(); } });
 
 sb.auth.onAuthStateChange((event, session) => {
   setTimeout(async () => { // utenfor auth-låsen
