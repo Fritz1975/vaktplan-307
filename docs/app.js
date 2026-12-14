@@ -1,5 +1,5 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.1/+esm';
-import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift as _itemS, itemFromEntry as _itemE, workedMin, computePay } from './calc.js?v=20';
+import { ymd, parseYmd, hm, addDays, weekStart, isoDow, at, itemFromShift as _itemS, itemFromEntry as _itemE, workedMin, computePay } from './calc.js?v=21';
 
 // Offentlig nøkkel: all tilgang styres av databasereglene (RLS), ikke av appen
 // Samme kode og database, to apper: ansattappen (/) og administratorappen (/admin/, <html data-app="admin">)
@@ -675,10 +675,10 @@ function sheetEmp(id) {
   ${e ? '' : field('Startpassord (tomt = ingen innlogging ennå)', '<input name="pw" type="text" minlength="8" autocomplete="off">')}
   <div class="err" id="emperr"></div><button class="btn wide">${e ? 'Lagre' : 'Opprett ansatt'}</button></form>
   ${e && !e.has_login ? `<h3 style="margin:20px 0 8px">Gi innlogging</h3><form data-form="grant"><input type="hidden" name="id" value="${e.id}"><div class="grid2">${field('Ansattnr', `<input name="nr" inputmode="numeric" pattern="[0-9]{1,10}" required value="${esc(e.ansattnr)}">`)}${field('Startpassord', '<input name="pw" type="text" minlength="8" required autocomplete="off">')}</div><div class="err" id="granterr"></div><button class="btn sec wide">Gi innlogging</button></form>
-  ${e.id !== S.me.employee_id ? `<button class="btn ${e.active ? 'danger' : 'sec'} wide" style="margin-top:10px" data-act="setActive" data-id="${e.id}" data-v="${e.active ? 0 : 1}">${e.active ? 'Deaktiver ansatt' : 'Aktiver ansatt'}</button>` : ''}` : ''}
+  ${e.id !== S.me.employee_id ? `<button class="btn ${e.active ? 'danger' : 'sec'} wide" style="margin-top:10px" data-act="setActive" data-id="${e.id}" data-v="${e.active ? 0 : 1}">${e.active ? 'Deaktiver ansatt' : 'Aktiver ansatt'}</button>${e.active ? '' : `<button class="btn danger wide" style="margin-top:8px" data-act="delEmp" data-id="${e.id}">Slett ansatt permanent</button>`}` : ''}` : ''}
   ${e ? adminSection(e) : ''}
   ${e?.has_login ? `<h3 style="margin:20px 0 8px">Tilgang til ansattappen</h3><form data-form="resetpw" class="btns"><input type="hidden" name="id" value="${e.id}"><input name="pw" type="text" minlength="8" required placeholder="Nytt passord" autocomplete="off" style="flex:1"><button class="btn sec">Sett passord</button></form>
-  ${e.id !== S.me.employee_id ? `<button class="btn ${e.active ? 'danger' : 'sec'} wide" style="margin-top:10px" data-act="setActive" data-id="${e.id}" data-v="${e.active ? 0 : 1}">${e.active ? 'Deaktiver ansatt' : 'Aktiver ansatt'}</button>` : ''}` : ''}`;
+  ${e.id !== S.me.employee_id ? `<button class="btn ${e.active ? 'danger' : 'sec'} wide" style="margin-top:10px" data-act="setActive" data-id="${e.id}" data-v="${e.active ? 0 : 1}">${e.active ? 'Deaktiver ansatt' : 'Aktiver ansatt'}</button>${e.active ? '' : `<button class="btn danger wide" style="margin-top:8px" data-act="delEmp" data-id="${e.id}">Slett ansatt permanent</button>`}` : ''}` : ''}`;
 }
 function adminSection(e) {
   const a = S.admins.find(x => x.employee_id === e.id);
@@ -855,6 +855,16 @@ const A = {
   setActive: async d => {
     if (d.v === '0' && !confirm('Deaktivere den ansatte? Personen kan ikke lenger logge inn. Historikken beholdes.')) return;
     await fn({ action: 'set_active', id: d.id, active: d.v === '1' }); closeSheet(); toast(d.v === '1' ? 'Aktivert' : 'Deaktivert'); await refresh();
+  },
+  delEmp: async d => {
+    const e = S.emps.find(x => x.id === d.id);
+    const [sh, te] = await Promise.all([
+      sb.from('shifts').select('id', { count: 'exact', head: true }).eq('employee_id', d.id),
+      sb.from('time_entries').select('id', { count: 'exact', head: true }).eq('employee_id', d.id)]);
+    if (!confirm(`Slette ${e.full_name} permanent?\n\n• ${sh.count} vakter fjernes fra vaktlistene\n• ${te.count} timeføringer (lønnsgrunnlag) slettes\n• Fravær, ønsker og timelønn slettes\n\nDette kan ikke angres. Sørg for at lønnen er utbetalt først.`)) return;
+    if (prompt(`Skriv navnet «${e.full_name}» for å bekrefte`)?.trim() !== e.full_name) return toast('Ikke slettet – navnet stemte ikke');
+    const r = await fn({ action: 'delete_employee', id: d.id }); if (!r) return;
+    closeSheet(); toast(`${e.full_name} er slettet`); await refresh();
   },
   delAddon: async d => { await q(sb.from('shift_addons').delete().eq('id', d.id)); toast('Tillegget er fjernet'); await refresh(); if (S.sheetFn) await renderSheet(); },
 };

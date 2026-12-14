@@ -136,6 +136,23 @@ Deno.serve(async (req) => {
     return json({ ok: true });
   }
 
+  if (b.action === "delete_employee") {
+    // Bare deaktiverte ansatte, og aldri noen som har en administratorprofil
+    const { data: emp } = await sb.from("employees").select("id, active, full_name, ansattnr").eq("id", id).single();
+    if (emp!.active) return json({ error: "Deaktiver den ansatte først" }, 400);
+    const { data: adm } = await sb.from("admin_profiles").select("admin_nr").eq("employee_id", id).maybeSingle();
+    if (adm) return json({ error: `Personen har Admin-ID ${adm.admin_nr}. Fjern administratortilgangen først.` }, 400);
+    // Vaktene fjernes fra vaktlistene (ellers blir de stående som «Ubesatt»); timer, fravær osv. slettes via cascade
+    const { count: shifts } = await sb.from("shifts").delete({ count: "exact" }).eq("employee_id", id);
+    const { count: entries } = await sb.from("time_entries").select("id", { count: "exact", head: true }).eq("employee_id", id);
+    const { error } = await sb.from("employees").delete().eq("id", id);
+    if (error) return json({ error: error.message }, 400);
+    if (target.has_login) await sb.auth.admin.deleteUser(id);
+    await sb.from("notifications").delete().eq("user_id", id);
+    await log("ANSATT_SLETTET", id, { full_name: emp!.full_name, ansattnr: emp!.ansattnr, vakter: shifts, timeforinger: entries });
+    return json({ ok: true, shifts });
+  }
+
   if (b.action === "set_active") {
     if (id === me.employee_id) return json({ error: "Du kan ikke deaktivere din egen ansattkonto herfra" }, 400);
     const active = !!b.active;
